@@ -240,12 +240,32 @@ describe("Mot de passe oublié", () => {
   });
 
   test("lien déjà utilisé, page rechargée alors qu'on est connecté : l'app s'ouvre sans message trompeur", async () => {
-    const { page, close } = await openApp({ resetInfo: () => ({ ok: false, error: "bad-token" }), session: () => ({ ok: true, profile: PROFILE }) });
+    const { page, close } = await openApp({
+      resetInfo: () => ({ ok: false, error: "bad-token" }),
+      signupInfo: () => ({ ok: false }), // réponse du serveur pour un lien d'inscription déjà utilisé
+      session: () => ({ ok: true, profile: PROFILE }),
+    });
     await page.goto(base);
     await page.evaluate((p) => { localStorage.setItem("lisier.session", "S"); localStorage.setItem("lisier.profile", JSON.stringify(p)); }, PROFILE);
     await page.goto(base + "?reset=UTILISE&signup=UTILISE");
     await page.waitForSelector("#authView", { state: "hidden" });
     assert.ok(!page.url().includes("reset=") && !page.url().includes("signup="), "adresse nettoyée");
+    await page.goto(base + "?signup=UTILISE"); // ancien lien d'invitation, déjà utilisé
+    await page.waitForSelector("#authView", { state: "hidden" });
+    assert.ok(!page.url().includes("signup="), "adresse nettoyée");
+    await close();
+  });
+
+  test("lien expiré ouvert sur un téléphone où quelqu'un est connecté : le message s'affiche quand même", async () => {
+    const { page, close } = await openApp({ resetInfo: () => ({ ok: false, error: "expired-token" }), signupInfo: () => ({ ok: false, error: "expired" }) });
+    await page.goto(base);
+    await page.evaluate((p) => { localStorage.setItem("lisier.session", "S"); localStorage.setItem("lisier.profile", JSON.stringify(p)); }, PROFILE);
+    await page.goto(base + "?reset=VIEUX");
+    await page.waitForSelector("#loginErr:not([hidden])");
+    assert.match(await page.textContent("#loginErr"), /expiré/);
+    await page.goto(base + "?signup=VIEUX");
+    await page.waitForSelector("#loginErr:not([hidden])");
+    assert.match(await page.textContent("#loginErr"), /invalide ou expiré/);
     await close();
   });
 

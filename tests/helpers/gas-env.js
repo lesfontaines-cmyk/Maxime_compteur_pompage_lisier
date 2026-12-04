@@ -86,6 +86,8 @@ function makeSheet(name) {
  *           et l'horloge (simule la publication d'une autre version du script
  *           sur les MÊMES données)
  *   mailQuota : emails encore autorisés aujourd'hui (défaut 100, compte gratuit)
+ *   driveLatencyMs : durée simulée de chaque lecture de fichier Drive (fait
+ *           avancer l'horloge : la vraie lecture d'un PDF prend du temps)
  */
 function makeEnv(opts = {}) {
   const source = opts.code || fs.readFileSync(CODE_PATH, "utf8");
@@ -97,6 +99,7 @@ function makeEnv(opts = {}) {
   let mailError = null;
   let mailQuota = opts.mailQuota === undefined ? 100 : opts.mailQuota;
   const locks = { taken: 0, held: 0 };
+  const driveReads = [];
 
   const ss = {
     getSheetByName: (n) => Object.values(sheets).find((s) => s.name === n) || null,
@@ -163,6 +166,8 @@ function makeEnv(opts = {}) {
         },
       }),
       getFileById: (id) => {
+        clock += opts.driveLatencyMs || 0;
+        driveReads.push(id);
         const f = files.find((b) => b.id === id);
         if (!f) throw new Error("Fichier introuvable : " + id);
         return { getBlob: () => f };
@@ -185,7 +190,7 @@ function makeEnv(opts = {}) {
   };
 
   return {
-    ctx, ss, sheets, mails, files, post, get, lastMail, linkOf, usersRow, locks,
+    ctx, ss, sheets, mails, files, post, get, lastMail, linkOf, usersRow, locks, driveReads,
     state: { sheets, mails, files },
     advance(ms) { clock += ms; },
     now: () => clock,

@@ -334,16 +334,25 @@ function handlePump_(ss, data) {
  * tableur ne décale plus rien. Une colonne absente est recréée en fin de ligne.
  */
 function appendByHeaders_(sheet, values) {
-  var header = sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 1)).getValues()[0]
-    .map(function (h) { return String(h).trim(); });
+  var header = sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 1)).getValues()[0].map(normHeader_);
+  var keys = {};
   Object.keys(values).forEach(function (name) {
-    if (header.indexOf(name) === -1) {
-      header.push(name);
+    var k = normHeader_(name);
+    keys[k] = values[name];
+    if (header.indexOf(k) === -1) {
+      header.push(k);
       sheet.getRange(1, header.length).setValue(name).setFontWeight("bold");
     }
   });
-  sheet.appendRow(header.map(function (h) { return values.hasOwnProperty(h) ? values[h] : ""; }));
+  var seen = {};
+  sheet.appendRow(header.map(function (h) {
+    if (!h || seen[h] || !keys.hasOwnProperty(h)) return "";
+    seen[h] = true; // colonne en double : valeur écrite dans la première seulement
+    return keys[h];
+  }));
 }
+/** Nom de colonne comparable : sans casse ni espaces superflus. */
+function normHeader_(h) { return String(h).replace(/\s+/g, " ").trim().toLowerCase(); }
 
 // ------------------------------------------------------------------
 //  ADMINISTRATION (à lancer depuis l'éditeur Apps Script)
@@ -620,9 +629,10 @@ function majColonnesTableur() {
 }
 
 function promptMajColonnes() {
-  withScriptLock_(function () { getOrCreateDataSheet_(adminSS_()); });
+  var alertes = withScriptLock_(function () { return anomaliesEntete_(getOrCreateDataSheet_(adminSS_())); });
   var ui = SpreadsheetApp.getUi();
-  ui.alert("Tableur à jour", "Colonnes :\n" + HEADERS.join(" | "), ui.ButtonSet.OK);
+  ui.alert("Tableur à jour", "Colonnes :\n" + HEADERS.join(" | ") +
+    (alertes.length ? "\n\n⚠️ " + alertes.join("\n⚠️ ") : ""), ui.ButtonSet.OK);
 }
 
 // ------------------------------------------------------------------
@@ -640,37 +650,54 @@ function promptMajColonnes() {
 // jamais supprimé ni déplacé.
 
 var LIEN_BORDEREAU_RE = /^(https:\/\/(drive|docs)\.google\.com\/|ERREUR PDF)/;
+// La destination n'existe sur les bordereaux que depuis ce jour-là.
+var DESTINATION_DEPUIS = new Date(2026, 9, 23);
 
 /** Répare les données ; renvoie (et journalise) un compte rendu lisible. */
 function reparerDonnees(maxMs) {
   var t0 = nowMs_();
   maxMs = maxMs || 4.5 * 60 * 1000; // une exécution Apps Script est limitée à 6 min
   var ss = adminSS_();
-  var r = { liens: 0, destinations: 0, sansDestination: 0, restants: 0, jetons: 0, incomplets: [] };
+  var r = { liens: 0, destinations: 0, sansDestination: 0, anciens: 0, restants: 0, jetons: 0,
+            incomplets: [], alertes: [] };
+  var existe = !!ss.getSheetByName(DATA_SHEET);
+  if (!existe || ss.getSheetByName(DATA_SHEET).getLastRow() < 2) {
+    r.alertes.push("Feuille « " + DATA_SHEET + " » introuvable ou vide : vérifier son nom (onglet en bas du tableur). Pompages non réparés.");
+  }
 
   withScriptLock_(function () {
     // 1) Liens de bordereau écrits dans « Destination » : remis sous « Bordereau ».
-    var sheet = getOrCreateDataSheet_(ss);
-    var col = headerCols_(sheet), dc = col["Destination"], bc = col["Bordereau"];
-    var last = sheet.getLastRow();
-    if (last >= 2 && dc && bc) {
-      var d = sheet.getRange(2, dc, last - 1, 1).getValues();
-      var b = sheet.getRange(2, bc, last - 1, 1).getValues();
-      for (var i = 0; i < d.length; i++) {
-        var v = String(d[i][0]).trim();
-        if (!String(b[i][0]).trim() && LIEN_BORDEREAU_RE.test(v)) {
-          sheet.getRange(i + 2, bc).setValue(v);
-          sheet.getRange(i + 2, dc).setValue("");
-          r.liens++;
+    var sheet = existe ? getOrCreateDataSheet_(ss) : null; // ajoute « Destination » si elle manque
+    if (sheet) {
+      r.alertes = r.alertes.concat(anomaliesEntete_(sheet));
+      var col = headerCols_(sheet), dc = col["destination"], bc = col["bordereau"];
+      var last = sheet.getLastRow();
+      if (last >= 2 && dc && bc) {
+        var d = sheet.getRange(2, dc, last - 1, 1).getValues();
+        var b = sheet.getRange(2, bc, last - 1, 1).getValues();
+        for (var i = 0; i < d.length; i++) {
+          var v = String(d[i][0]).trim();
+          if (!String(b[i][0]).trim() && LIEN_BORDEREAU_RE.test(v) &&
+              // revérifié juste avant d'écrire (feuille triée entre-temps ?)
+              String(sheet.getRange(i + 2, dc).getValue()).trim() === v &&
+              !String(sheet.getRange(i + 2, bc).getValue()).trim()) {
+            sheet.getRange(i + 2, bc).setValue(v);
+            sheet.getRange(i + 2, dc).setValue("");
+            r.liens++;
+          }
         }
       }
     }
-    // 2) Comptes désactivés : lien d'invitation / de réinitialisation annulé.
+    // 2) Comptes désactivés par l'ancienne version : le lien émis AVANT la
+    //    désactivation est annulé. Un lien envoyé APRÈS par l'administrateur
+    //    (« Réinitialiser » sur un compte désactivé = le réactiver) est gardé.
     var us = usersSheet_(ss), ul = us.getLastRow();
     if (ul >= 2) {
       var all = us.getRange(2, 1, ul - 1, USERS_HEADERS.length).getValues();
       for (var k = 0; k < all.length; k++) {
-        if (getField_(all[k], "Statut") === "desactive" && String(getField_(all[k], "JetonHash") || "")) {
+        var jh = String(getField_(all[k], "JetonHash") || "");
+        if (getField_(all[k], "Statut") === "desactive" && jh &&
+            lienAvantDesactivation_(jh, getField_(all[k], "JetonExp"), getField_(all[k], "MajLe"))) {
           setField_(all[k], "JetonHash", "");
           setField_(all[k], "JetonExp", "");
           writeRow_(us, k + 2, all[k]);
@@ -682,15 +709,19 @@ function reparerDonnees(maxMs) {
 
   // 3) Destination manquante : relue sur le bordereau PDF (Drive). Lecture hors
   //    verrou (lente) ; chaque écriture revérifie la ligne sous verrou.
+  //    Du plus récent au plus ancien : les bordereaux à relire sont en bas.
   var sh = ss.getSheetByName(DATA_SHEET);
-  var c2 = sh ? headerCols_(sh) : {}, dc2 = c2["Destination"], bc2 = c2["Bordereau"];
+  var c2 = sh ? headerCols_(sh) : {}, dc2 = c2["destination"], bc2 = c2["bordereau"], tc2 = c2["date"];
   var l2 = sh ? sh.getLastRow() : 0;
   if (l2 >= 2 && dc2 && bc2) {
     var dd = sh.getRange(2, dc2, l2 - 1, 1).getValues();
     var bb = sh.getRange(2, bc2, l2 - 1, 1).getValues();
-    for (var j = 0; j < dd.length; j++) {
+    var tt = tc2 ? sh.getRange(2, tc2, l2 - 1, 1).getValues() : null;
+    for (var j = dd.length - 1; j >= 0; j--) {
       var url = String(bb[j][0]).trim();
       if (String(dd[j][0]).trim() || !/^https:\/\/(drive|docs)\.google\.com\//.test(url)) continue;
+      var jour = tt ? dateCellule_(tt[j][0]) : null;
+      if (jour && jour < DESTINATION_DEPUIS) { r.anciens++; continue; } // pas de destination à l'époque
       if (nowMs_() - t0 > maxMs) { r.restants++; continue; }
       var dest = destinationFromPdf_(url);
       if (!dest) { r.sansDestination++; continue; }
@@ -714,9 +745,11 @@ function reparerDonnees(maxMs) {
     });
   }
 
-  var txt = "Liens de bordereau remis dans la bonne colonne : " + r.liens +
+  var txt = (r.alertes.length ? "⚠️ " + r.alertes.join("\n⚠️ ") + "\n\n" : "") +
+    "Liens de bordereau remis dans la bonne colonne : " + r.liens +
     "\nDestinations retrouvées sur les bordereaux PDF : " + r.destinations +
-    "\nPompages sans destination sur le PDF (avant le 23/10/2026 ou sans choix) : " + r.sansDestination +
+    "\nPompages sans destination sur le PDF : " + r.sansDestination +
+    "\nPompages d'avant le 23/10/2026 (pas de destination à l'époque) : " + r.anciens +
     "\nLiens en attente annulés (comptes désactivés) : " + r.jetons +
     (r.restants ? "\n\n⏳ Temps écoulé : " + r.restants + " bordereau(x) restent à lire. RELANCER la réparation." : "") +
     "\n\nComptes à compléter (code postal / ville) : " + (r.incomplets.length
@@ -738,15 +771,49 @@ function promptReparerDonnees() {
   }
 }
 
-/** { nom de colonne: numéro (1 = A) } pour la ligne d'en-tête. */
+/** { nom de colonne normalisé (normHeader_): numéro (1 = A) } pour la ligne d'en-tête. */
 function headerCols_(sheet) {
   var out = {}, lc = sheet.getLastColumn();
   if (lc < 1) return out;
   sheet.getRange(1, 1, 1, lc).getValues()[0].forEach(function (h, i) {
-    h = String(h).trim();
+    h = normHeader_(h);
     if (h && !out[h]) out[h] = i + 1;
   });
   return out;
+}
+
+/** Colonnes attendues absentes ou en double dans la ligne d'en-tête de « Pompages ». */
+function anomaliesEntete_(sheet) {
+  var lc = sheet.getLastColumn(), out = [];
+  var header = lc ? sheet.getRange(1, 1, 1, lc).getValues()[0].map(normHeader_) : [];
+  HEADERS.forEach(function (h) {
+    var n = header.filter(function (x) { return x === normHeader_(h); }).length;
+    if (!n) out.push("Colonne « " + h + " » absente de la ligne 1 de « " + DATA_SHEET + " » (renommée ?) : les nouveaux pompages la recréent en fin de ligne.");
+    if (n > 1) out.push("Colonne « " + h + " » présente " + n + " fois dans « " + DATA_SHEET + " » : seule la première est remplie.");
+  });
+  return out;
+}
+
+/** Date d'une cellule « Date » (objet Date, « jj/mm/aaaa » ou date ISO), sinon null. */
+function dateCellule_(v) {
+  if (Object.prototype.toString.call(v) === "[object Date]") return isNaN(v.getTime()) ? null : v;
+  var s = String(v || "").trim(), m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (m) return new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+  var t = /^\d{4}-\d{2}-\d{2}/.test(s) ? Date.parse(s) : NaN;
+  return isNaN(t) ? null : new Date(t);
+}
+
+/**
+ * Vrai si le lien en attente a été émis avant la dernière modification du compte
+ * (sa désactivation), avec une marge d'une minute. En cas de doute : vrai
+ * (annuler un lien est sans danger, l'administrateur peut en renvoyer un).
+ */
+function lienAvantDesactivation_(jetonHash, jetonExp, majLe) {
+  var ttl = (String(jetonHash).indexOf(RESET_PREFIX) === 0 ? RESET_TTL_HOURS : SIGNUP_TTL_HOURS) * 3600 * 1000;
+  var emis = Number(jetonExp) - ttl;
+  var maj = majLe ? new Date(majLe).getTime() : NaN;
+  if (!(emis > 0) || isNaN(maj)) return true;
+  return emis < maj - 60 * 1000;
 }
 
 /**
@@ -1018,36 +1085,36 @@ function getOrCreateDataSheet_(ss) {
  * pour l'historique). Peut être rejouée sans effet si tout est déjà en place.
  */
 function migrateHeaders_(sheet) {
-  var header = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  var header = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(normHeader_); // insensible aux majuscules et espaces
 
-  var persIdx = header.indexOf("Personne");
+  var persIdx = header.indexOf("personne");
   if (persIdx !== -1) {
     sheet.getRange(1, persIdx + 1).setValue("Intervenant");
-    header[persIdx] = "Intervenant";
+    header[persIdx] = "intervenant";
   }
-  if (header.indexOf("Entreprise") === -1) {
-    var interIdx = header.indexOf("Intervenant");
+  if (header.indexOf("entreprise") === -1) {
+    var interIdx = header.indexOf("intervenant");
     var at = (interIdx === -1) ? header.length : interIdx;
     sheet.insertColumnBefore(at + 1);
     sheet.getRange(1, at + 1).setValue("Entreprise");
     sheet.setColumnWidth(at + 1, 150);
-    header.splice(at, 0, "Entreprise");
+    header.splice(at, 0, "entreprise");
   }
-  if (header.indexOf("Adresse") === -1) {
-    var entIdx = header.indexOf("Entreprise");
+  if (header.indexOf("adresse") === -1) {
+    var entIdx = header.indexOf("entreprise");
     var at2 = (entIdx === -1) ? header.length : entIdx + 1;
     sheet.insertColumnBefore(at2 + 1);
     sheet.getRange(1, at2 + 1).setValue("Adresse");
     sheet.setColumnWidth(at2 + 1, 200);
-    header.splice(at2, 0, "Adresse");
+    header.splice(at2, 0, "adresse");
   }
-  if (header.indexOf("Destination") === -1) {
-    var bordIdx = header.indexOf("Bordereau");
+  if (header.indexOf("destination") === -1) {
+    var bordIdx = header.indexOf("bordereau");
     var at3 = (bordIdx === -1) ? header.length : bordIdx; // juste avant « Bordereau »
     sheet.insertColumnBefore(at3 + 1);
     sheet.getRange(1, at3 + 1).setValue("Destination");
     sheet.setColumnWidth(at3 + 1, 140);
-    header.splice(at3, 0, "Destination");
+    header.splice(at3, 0, "destination");
   }
   sheet.getRange(1, 1, 1, sheet.getLastColumn()).setFontWeight("bold");
 }

@@ -906,9 +906,11 @@
         stripUrlParam("reset");
         stripUrlParam("signup");
         _resetToken = "";
-        // Déjà connecté (ex. lien déjà utilisé sur ce téléphone, page rechargée) :
-        // on ouvre l'app normalement, sans message trompeur.
-        if (isAuthed()) { resolveAuth(); return; }
+        // Lien DÉJÀ UTILISÉ alors qu'on est connecté (ex. page rechargée après
+        // l'avoir utilisé) : on ouvre l'app normalement, sans message trompeur.
+        // Un lien EXPIRÉ garde son message (téléphone partagé : ce n'est peut-être
+        // pas la personne connectée qui l'a ouvert).
+        if (isAuthed() && j.error !== "expired-token") { resolveAuth(); return; }
         showAuth("login", { error: (j && j.error === "expired-token")
           ? "Ce lien a expiré. Utilisez « Mot de passe oublié ? » pour en recevoir un nouveau."
           : "Ce lien n'est plus valable (déjà utilisé ou remplacé par un plus récent). Utilisez « Mot de passe oublié ? »." });
@@ -924,7 +926,7 @@
         if (!isTokenRefusal(j)) { showAuth("signup", { email: "", error: "Serveur momentanément indisponible. Réessayez dans un instant." }); return; }
         stripSignupParam();
         _signupToken = "";
-        if (isAuthed()) { resolveAuth(); return; }
+        if (isAuthed() && !j.error) { resolveAuth(); return; } // déjà utilisé (voir plus haut)
         showAuth("login", { error: "Ce lien d'inscription est invalide ou expiré." });
       }, function () { showAuth("signup", { email: "", error: "Serveur injoignable. Réessayez." }); });
       return;

@@ -187,8 +187,9 @@ Si le fichier `Code.gs` change :
    afficher `"build":"manuel"` (code collé à la main) ou la référence GitHub.
    Sans champ `build`, c'est encore l'ancien code : l'étape 2 a visé le mauvais
    déploiement.
-5. Dans le tableur : menu **Compteur Lisier → 🛠️ Réparer les données**, une
-   fois (sans risque à relancer). Le compte rendu liste les comptes dont il faut
+5. Dans le tableur : **recharger la page (F5)** pour que le menu se mette à
+   jour, puis menu **Compteur Lisier → 🛠️ Réparer les données**, une fois
+   (sans risque à relancer). Le compte rendu liste les comptes dont il faut
    compléter le code postal et la ville (**✏️ Modifier un utilisateur**).
 
 > ⚠️ **Ordre important** : publier (étape 2) **avant** de réparer (étape 5),
