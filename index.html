@@ -44,7 +44,34 @@
         <input id="loginPassword" class="input" type="password" autocomplete="current-password" placeholder="••••••••" />
         <p id="loginErr" class="field__error" hidden></p>
         <button id="loginBtn" type="submit" class="btn-primary btn-block">Se connecter</button>
+        <button id="forgotLink" type="button" class="auth__link">Mot de passe oublié&nbsp;?</button>
         <p class="auth__note">Pas encore d'accès ? Demandez-en un à l'administrateur : vous recevrez un email pour finaliser votre inscription.</p>
+      </form>
+
+      <!-- Mot de passe oublié : demande du lien -->
+      <form id="forgotForm" class="auth__panel" autocomplete="on" novalidate hidden>
+        <h1 class="auth__title">Mot de passe oublié</h1>
+        <p class="auth__sub">Indiquez l'email de votre compte : vous recevrez un lien pour choisir un nouveau mot de passe.</p>
+        <label class="label" for="forgotEmail">Email</label>
+        <input id="forgotEmail" class="input" type="email" inputmode="email" autocomplete="username" placeholder="vous@exemple.fr" />
+        <p id="forgotErr" class="field__error" hidden></p>
+        <p id="forgotOk" class="auth__ok" hidden></p>
+        <button id="forgotBtn" type="submit" class="btn-primary btn-block">Recevoir le lien</button>
+        <button id="forgotBack" type="button" class="auth__link">← Retour à la connexion</button>
+      </form>
+
+      <!-- Mot de passe oublié : choix du nouveau mot de passe (lien reçu) -->
+      <form id="resetForm" class="auth__panel" autocomplete="on" novalidate hidden>
+        <h1 class="auth__title">Nouveau mot de passe</h1>
+        <p class="auth__sub">Compte : <b id="resetEmail">—</b></p>
+        <input id="resetUser" type="email" autocomplete="username" hidden />
+        <label class="label" for="resetPassword">Nouveau mot de passe <span class="req">*</span></label>
+        <input id="resetPassword" class="input" type="password" autocomplete="new-password" placeholder="8 caractères minimum" />
+        <label class="label" for="resetPassword2">Confirmer le mot de passe <span class="req">*</span></label>
+        <input id="resetPassword2" class="input" type="password" autocomplete="new-password" placeholder="Retapez le mot de passe" />
+        <p id="resetErr" class="field__error" hidden></p>
+        <button id="resetBtn" type="submit" class="btn-primary btn-block">Enregistrer et me connecter</button>
+        <button id="resetBack" type="button" class="auth__link">← Retour à la connexion</button>
       </form>
 
       <!-- Finalisation d'inscription -->

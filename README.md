@@ -90,6 +90,9 @@ L'icône 💧 apparaît alors comme une vraie application.
 
 ## 🔐 Accès & données
 
+- **Mot de passe oublié** : lien sur l'écran de connexion ; l'utilisateur reçoit
+  par email un lien (24 h, usage unique) pour choisir un nouveau mot de passe,
+  sans intervention de l'administrateur.
 - **Authentification** : l'accès est protégé par un login (email + mot de passe)
   **imposé côté serveur** (Apps Script). Les mots de passe sont **hachés et
   salés**, jamais stockés en clair. Création des comptes et gestion : voir

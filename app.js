@@ -293,6 +293,19 @@
     el.signupBtn = $("#signupBtn");
     el.authLoading = $("#authLoading");
     el.authLoadingText = $("#authLoadingText");
+    el.forgotLink = $("#forgotLink");
+    el.forgotForm = $("#forgotForm");
+    el.forgotEmail = $("#forgotEmail");
+    el.forgotErr = $("#forgotErr");
+    el.forgotOk = $("#forgotOk");
+    el.forgotBtn = $("#forgotBtn");
+    el.resetForm = $("#resetForm");
+    el.resetEmail = $("#resetEmail");
+    el.resetUser = $("#resetUser");
+    el.resetPassword = $("#resetPassword");
+    el.resetPassword2 = $("#resetPassword2");
+    el.resetErr = $("#resetErr");
+    el.resetBtn = $("#resetBtn");
     // réglages (compte)
     el.settings = $("#settings");
     el.accEmail = $("#accEmail");
@@ -656,12 +669,15 @@
 
   // -------------------- Authentification (écran) --------------------
   var _signupToken = "";
+  var _resetToken = "";
 
   function showAuth(mode, opts) {
     opts = opts || {};
     if (el.authView) el.authView.hidden = false;
     el.loginForm.hidden = (mode !== "login");
     el.signupForm.hidden = (mode !== "signup");
+    el.forgotForm.hidden = (mode !== "forgot");
+    el.resetForm.hidden = (mode !== "reset");
     el.authLoading.hidden = (mode !== "loading");
     if (mode === "loading") {
       if (el.authLoadingText) el.authLoadingText.textContent = opts.text || "Vérification…";
@@ -674,6 +690,19 @@
       if (opts.email != null) el.signupEmail.textContent = opts.email || "—";
       el.signupErr.hidden = !opts.error;
       if (opts.error) el.signupErr.textContent = opts.error;
+    } else if (mode === "forgot") {
+      if (opts.email != null) el.forgotEmail.value = opts.email;
+      el.forgotErr.hidden = !opts.error;
+      if (opts.error) el.forgotErr.textContent = opts.error;
+      el.forgotOk.hidden = !opts.ok;
+      if (opts.ok) el.forgotOk.textContent = opts.ok;
+    } else if (mode === "reset") {
+      if (opts.email != null) {
+        el.resetEmail.textContent = opts.email || "—";
+        el.resetUser.value = opts.email || ""; // aide les gestionnaires de mots de passe
+      }
+      el.resetErr.hidden = !opts.error;
+      if (opts.error) el.resetErr.textContent = opts.error;
     }
   }
 
@@ -760,19 +789,103 @@
     });
   }
 
-  function getSignupTokenFromUrl() {
-    try { return new URLSearchParams(window.location.search).get("signup") || ""; } catch (_) { return ""; }
+  // -------------------- Mot de passe oublié --------------------
+  function openForgot() {
+    var email = (el.loginEmail.value || "").trim().toLowerCase();
+    el.forgotBtn.disabled = false;
+    showAuth("forgot", { email: email });
+    try { el.forgotEmail.focus(); } catch (_) {}
   }
-  function stripSignupParam() {
+  function backToLogin() {
+    stripUrlParam("reset");
+    _resetToken = "";
+    showAuth("login", {});
+  }
+
+  function doForgot(ev) {
+    if (ev) ev.preventDefault();
+    var email = (el.forgotEmail.value || "").trim().toLowerCase();
+    if (!email || email.indexOf("@") < 1) { showAuth("forgot", { error: "Renseignez l'email de votre compte." }); return; }
+    if (!navigator.onLine) { showAuth("forgot", { error: "Connexion internet requise." }); return; }
+    el.forgotBtn.disabled = true;
+    showAuth("forgot", {});
+    apiPost({ action: "forgotPassword", email: email }).then(function (j) {
+      if (j && j.ok) {
+        // Réponse volontairement identique que le compte existe ou non.
+        showAuth("forgot", { ok: "Si « " + email + " » correspond à un compte actif, un email vient de vous être envoyé " +
+          "avec un lien valable 24 heures. Pensez à regarder dans les courriers indésirables (spams). " +
+          "Rien reçu d'ici quelques minutes\u00a0? Contactez l'administrateur." });
+        // Le bouton reste désactivé : évite les envois en rafale.
+      } else {
+        el.forgotBtn.disabled = false;
+        showAuth("forgot", { error: (j && j.error === "invalid") ? "Cet email n'est pas valide."
+          : "Le service est momentanément indisponible. Réessayez plus tard ou contactez l'administrateur." });
+      }
+    }, function () {
+      el.forgotBtn.disabled = false;
+      showAuth("forgot", { error: "Connexion au serveur impossible. Réessayez." });
+    });
+  }
+
+  function doReset(ev) {
+    if (ev) ev.preventDefault();
+    var pw = el.resetPassword.value || "", pw2 = el.resetPassword2.value || "";
+    if (pw.length < 8) { showAuth("reset", { error: "Le mot de passe doit contenir au moins 8 caractères." }); return; }
+    if (pw !== pw2) { showAuth("reset", { error: "Les deux mots de passe ne correspondent pas." }); return; }
+    if (!navigator.onLine) { showAuth("reset", { error: "Connexion internet requise." }); return; }
+    el.resetBtn.disabled = true;
+    el.resetErr.hidden = true;
+    apiPost({ action: "resetPassword", token: _resetToken, password: pw }).then(function (j) {
+      el.resetBtn.disabled = false;
+      if (j && j.ok && j.token) {
+        setAuth(j.token, j.profile);
+        stripUrlParam("reset");
+        _resetToken = "";
+        el.resetPassword.value = el.resetPassword2.value = "";
+        showApp();
+      } else {
+        var msg = (j && j.error === "expired-token") ? "Ce lien a expiré. Demandez-en un nouveau avec « Mot de passe oublié »."
+          : (j && j.error === "bad-token") ? "Ce lien n'est plus valable (déjà utilisé ou remplacé par un plus récent). Demandez-en un nouveau."
+          : (j && j.error === "weak-password") ? "Le mot de passe doit contenir au moins 8 caractères."
+          : "Impossible d'enregistrer le mot de passe. Réessayez.";
+        showAuth("reset", { error: msg });
+      }
+    }, function () {
+      el.resetBtn.disabled = false;
+      showAuth("reset", { error: "Connexion au serveur impossible. Réessayez." });
+    });
+  }
+
+  function getUrlParam(name) {
+    try { return new URLSearchParams(window.location.search).get(name) || ""; } catch (_) { return ""; }
+  }
+  function stripUrlParam(name) {
     try {
       var u = new URL(window.location.href);
-      u.searchParams.delete("signup");
+      if (!u.searchParams.has(name)) return;
+      u.searchParams.delete(name);
       window.history.replaceState({}, document.title, u.pathname + u.search + u.hash);
     } catch (_) {}
   }
+  function getSignupTokenFromUrl() { return getUrlParam("signup"); }
+  function stripSignupParam() { stripUrlParam("signup"); }
 
   // Résolution de l'état d'authentification au démarrage.
   function resolveAuth() {
+    _resetToken = getUrlParam("reset");
+    if (_resetToken) {
+      showAuth("loading", { text: "Ouverture du lien…" });
+      if (!navigator.onLine) { showAuth("login", { error: "Connexion internet requise pour ouvrir le lien de nouveau mot de passe." }); return; }
+      apiPost({ action: "resetInfo", token: _resetToken }).then(function (j) {
+        if (j && j.ok) { showAuth("reset", { email: j.email }); return; }
+        stripUrlParam("reset");
+        _resetToken = "";
+        showAuth("login", { error: (j && j.error === "expired-token")
+          ? "Ce lien a expiré. Utilisez « Mot de passe oublié ? » pour en recevoir un nouveau."
+          : "Ce lien n'est plus valable (déjà utilisé ou remplacé par un plus récent). Utilisez « Mot de passe oublié ? »." });
+      }, function () { showAuth("login", { error: "Serveur injoignable. Rouvrez le lien reçu par email dans un instant." }); });
+      return;
+    }
     _signupToken = getSignupTokenFromUrl();
     if (_signupToken) {
       showAuth("loading", { text: "Ouverture du lien d'inscription…" });
@@ -893,6 +1006,11 @@
     // Authentification
     el.loginForm.addEventListener("submit", doLogin);
     el.signupForm.addEventListener("submit", doSignup);
+    el.forgotLink.addEventListener("click", openForgot);
+    el.forgotForm.addEventListener("submit", doForgot);
+    $("#forgotBack").addEventListener("click", backToLogin);
+    el.resetForm.addEventListener("submit", doReset);
+    $("#resetBack").addEventListener("click", backToLogin);
 
     // Signature (pop-up)
     $("#signValidate").addEventListener("click", onSignValidate);

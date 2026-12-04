@@ -22,6 +22,11 @@
  * code postal, ville — jamais le mot de passe) : menu « Compteur Lisier »
  * → « Modifier un utilisateur… », ou fonction modifierUtilisateur(email, {...}).
  *
+ * Mot de passe oublié : l'utilisateur le gère SEUL depuis l'écran de connexion
+ * (lien « Mot de passe oublié ? ») — il reçoit un lien par email qui ne lui
+ * demande QUE son nouveau mot de passe. L'administrateur peut aussi en envoyer
+ * un via le menu « Réinitialiser un mot de passe… ».
+ *
  * Voir DEPLOIEMENT.md pour la mise en place pas à pas.
  */
 
@@ -42,7 +47,7 @@ var HEADERS = ["Date", "Heure", "Entreprise", "Adresse", "Intervenant", "Volume 
 // de ligne pour ne pas décaler les comptes existants (migration automatique).
 var USERS_HEADERS = ["Email", "Statut", "Sel", "Hash", "JetonHash", "JetonExp",
                      "Nom", "Raison", "Adresse", "Sessions", "CreeLe", "MajLe",
-                     "CodePostal", "Ville"];
+                     "CodePostal", "Ville", "ResetLe"];
 
 // Dossier Drive où sont archivés les bordereaux PDF signés.
 var FOLDER_NAME = "Bordereaux pompage lisier"; // utilisé seulement si FOLDER_ID est vide
@@ -51,6 +56,8 @@ var FOLDER_ID = "1aXLN6VTcW2NHr37qWolw58DRtTXmlbtE"; // dossier « bordereaux »
 // Paramètres de sécurité.
 var SESSION_TTL_DAYS = 30;   // durée de vie d'une session
 var SIGNUP_TTL_HOURS = 72;   // durée de validité d'un lien d'inscription
+var RESET_TTL_HOURS = 24;    // durée de validité d'un lien « mot de passe oublié »
+var RESET_COOLDOWN_MIN = 5;  // délai mini entre deux demandes « mot de passe oublié »
 var HASH_ITER = 5000;        // itérations de hachage du mot de passe
 var MIN_PASSWORD = 8;        // longueur minimale du mot de passe
 
@@ -77,6 +84,9 @@ function doPost(e) {
     if (action === "finalizeSignup") return handleFinalize_(ss, data);
     if (action === "signupInfo") return handleSignupInfo_(ss, data);
     if (action === "session") return handleSessionCheck_(ss, data);
+    if (action === "forgotPassword") return handleForgot_(ss, data);
+    if (action === "resetInfo") return handleResetInfo_(ss, data);
+    if (action === "resetPassword") return handleReset_(ss, data);
     if (action === "pump") return handlePump_(ss, data);
     return json({ ok: false, error: "unknown-action" });
   } catch (err) {
@@ -150,6 +160,77 @@ function handleSignupInfo_(ss, data) {
   var exp = Number(getField_(u.values, "JetonExp") || 0);
   if (!exp || exp < nowMs_()) return json({ ok: false, error: "expired" });
   return json({ ok: true, email: getField_(u.values, "Email") });
+}
+
+// ------------------------------------------------------------------
+//  MOT DE PASSE OUBLIÉ (libre-service)
+// ------------------------------------------------------------------
+
+/**
+ * Demande de lien « mot de passe oublié ». Réponse TOUJOURS identique
+ * ({ ok: true }) que l'email existe ou non : on ne révèle pas quels comptes
+ * existent. Seuls les comptes ACTIFS reçoivent un email (un compte désactivé
+ * ne peut pas se réactiver par ce biais ; un compte invité doit utiliser son
+ * lien d'invitation). Anti-abus : au plus un email toutes les
+ * RESET_COOLDOWN_MIN minutes par compte.
+ */
+function handleForgot_(ss, data) {
+  var email = lc_(data.email);
+  if (!email || email.indexOf("@") < 1) return json({ ok: false, error: "invalid" });
+  var sheet = usersSheet_(ss);
+  var u = userRowByEmail_(sheet, email);
+  if (!u || getField_(u.values, "Statut") !== "actif") return json({ ok: true });
+  var last = Number(getField_(u.values, "ResetLe") || 0);
+  if (last && nowMs_() - last < RESET_COOLDOWN_MIN * 60 * 1000) return json({ ok: true });
+
+  var raw = randToken_();
+  setField_(u.values, "JetonHash", sha256Hex_(raw));
+  setField_(u.values, "JetonExp", nowMs_() + RESET_TTL_HOURS * 3600 * 1000);
+  setField_(u.values, "ResetLe", new Date());
+  setField_(u.values, "MajLe", new Date());
+  writeRow_(sheet, u.row, u.values);
+  sendResetEmail_(email, APP_URL + "?reset=" + raw, RESET_TTL_HOURS, true);
+  return json({ ok: true });
+}
+
+/** Retrouve le compte ACTIF détenteur d'un lien de réinitialisation valide. */
+function userByResetToken_(sheet, token) {
+  if (!token) return { error: "bad-token" };
+  var u = userRowByJeton_(sheet, sha256Hex_(token));
+  if (!u || getField_(u.values, "Statut") !== "actif") return { error: "bad-token" };
+  var exp = Number(getField_(u.values, "JetonExp") || 0);
+  if (!exp || exp < nowMs_()) return { error: "expired-token" };
+  return { user: u };
+}
+
+/** Renvoie l'email associé à un lien de réinitialisation encore valide. */
+function handleResetInfo_(ss, data) {
+  var r = userByResetToken_(usersSheet_(ss), String(data.token || "").trim());
+  if (r.error) return json({ ok: false, error: r.error });
+  return json({ ok: true, email: getField_(r.user.values, "Email") });
+}
+
+/**
+ * Nouveau mot de passe via le lien reçu par email. L'identité (nom, adresse…)
+ * n'est PAS redemandée. Toutes les sessions existantes sont fermées (un
+ * éventuel intrus est déconnecté) puis une session est ouverte sur ce téléphone.
+ */
+function handleReset_(ss, data) {
+  var pw = String(data.password || "");
+  if (pw.length < MIN_PASSWORD) return json({ ok: false, error: "weak-password" });
+  var sheet = usersSheet_(ss);
+  var r = userByResetToken_(sheet, String(data.token || "").trim());
+  if (r.error) return json({ ok: false, error: r.error });
+  var u = r.user;
+  var salt = makeSalt_();
+  setField_(u.values, "Sel", salt);
+  setField_(u.values, "Hash", hashPw_(pw, salt));
+  setField_(u.values, "JetonHash", "");   // le lien est consommé
+  setField_(u.values, "JetonExp", "");
+  setField_(u.values, "Sessions", "[]");  // déconnecte tous les autres appareils
+  setField_(u.values, "MajLe", new Date());
+  var newToken = addSession_(sheet, u.row, u.values);
+  return json({ ok: true, token: newToken, profile: profileFromRow_(u.values) });
 }
 
 /** Validité d'une session (re-connexion automatique à l'ouverture de l'app). */
@@ -248,20 +329,27 @@ function inviteUser(email) {
   return link;
 }
 
-/** Ré-émet un lien pour redéfinir le mot de passe d'un utilisateur existant. */
+/**
+ * Ré-émet un lien pour redéfinir le mot de passe d'un utilisateur existant.
+ * Compte ACTIF : lien « nouveau mot de passe » seul (identité conservée).
+ * Compte invité / désactivé : lien d'inscription complet (comme avant ; pour
+ * un compte désactivé, cela le réactive à la finalisation).
+ */
 function resetUserPassword(email) {
   email = lc_(email);
   var ss = adminSS_();
   var sheet = usersSheet_(ss);
   var u = userRowByEmail_(sheet, email);
   if (!u) throw new Error("Utilisateur introuvable : " + email);
+  var actif = getField_(u.values, "Statut") === "actif";
   var raw = randToken_();
   setField_(u.values, "JetonHash", sha256Hex_(raw));
   setField_(u.values, "JetonExp", nowMs_() + SIGNUP_TTL_HOURS * 3600 * 1000);
   setField_(u.values, "MajLe", new Date());
   writeRow_(sheet, u.row, u.values);
-  var link = APP_URL + "?signup=" + raw;
-  sendSignupEmail_(email, link, true);
+  var link = APP_URL + (actif ? "?reset=" : "?signup=") + raw;
+  if (actif) sendResetEmail_(email, link, SIGNUP_TTL_HOURS, false);
+  else sendSignupEmail_(email, link, true);
   Logger.log("Lien de réinitialisation envoyé à " + email + "\n" + link);
   return link;
 }
@@ -274,6 +362,8 @@ function deactivateUser(email) {
   if (!u) throw new Error("Utilisateur introuvable : " + email);
   setField_(u.values, "Statut", "desactive");
   setField_(u.values, "Sessions", "[]");
+  setField_(u.values, "JetonHash", "");   // annule tout lien en attente (sinon il
+  setField_(u.values, "JetonExp", "");    // pourrait réactiver le compte)
   setField_(u.values, "MajLe", new Date());
   writeRow_(sheet, u.row, u.values);
   Logger.log("Accès désactivé : " + email);
@@ -299,7 +389,8 @@ function modifierUtilisateur(email, champs) {
     var v = String(champs[f.key]).trim();
     if (!v) throw new Error("« " + f.label + " » ne peut pas être vide.");
     if (f.key === "codePostal" && !isCodePostal_(v)) throw new Error("Code postal invalide (5 chiffres attendus) : " + v);
-    if (String(getField_(u.values, f.col) || "") !== v) { setField_(u.values, f.col, v); changed.push(f.label); }
+    var cur = (f.col === "CodePostal") ? cpFromCell_(getField_(u.values, f.col)) : String(getField_(u.values, f.col) || "");
+    if (cur !== v) { setField_(u.values, f.col, v); changed.push(f.label); }
   });
   if (!changed.length) { Logger.log("Aucune modification pour " + email); return profileFromRow_(u.values); }
   setField_(u.values, "MajLe", new Date());
@@ -406,7 +497,7 @@ function promptModifierUtilisateur() {
     var champs = {};
     for (var i = 0; i < EDITABLE_FIELDS.length; i++) {
       var f = EDITABLE_FIELDS[i];
-      var cur = String(getField_(u.values, f.col) || "");
+      var cur = (f.col === "CodePostal") ? cpFromCell_(getField_(u.values, f.col)) : String(getField_(u.values, f.col) || "");
       var r = ui.prompt("Modifier " + email + " (" + (i + 1) + "/" + EDITABLE_FIELDS.length + ")",
         f.label + "\nValeur actuelle : " + (cur || "(vide)") +
         "\n\nNouvelle valeur (laisser vide pour conserver) :", ui.ButtonSet.OK_CANCEL);
@@ -500,6 +591,27 @@ function sendSignupEmail_(email, link, isReset) {
   MailApp.sendEmail({ to: email, subject: subject, htmlBody: html, name: "Compteur Lisier" });
 }
 
+/**
+ * Email « nouveau mot de passe ». byUser = true : demandé par l'utilisateur
+ * depuis l'app (« Mot de passe oublié ») ; false : envoyé par l'administrateur.
+ */
+function sendResetEmail_(email, link, ttlHours, byUser) {
+  var intro = byUser
+    ? "Vous avez demandé à changer le mot de passe de votre accès à l'application Compteur Lisier."
+    : "L'administrateur vous envoie un lien pour changer le mot de passe de votre accès à l'application Compteur Lisier.";
+  var html = '<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;color:#141008;line-height:1.6">' +
+    "<p>Bonjour,</p>" +
+    "<p>" + intro + " Pour choisir un nouveau mot de passe, ouvrez ce lien depuis votre téléphone :</p>" +
+    '<p><a href="' + link + '" style="display:inline-block;padding:12px 22px;background:#7a5020;' +
+    'color:#ffffff;text-decoration:none;border-radius:4px;font-weight:bold">Choisir un nouveau mot de passe</a></p>' +
+    '<p style="font-size:13px;color:#5a5048">Si le bouton ne fonctionne pas, copiez ce lien :<br>' + link + "</p>" +
+    '<p style="font-size:13px;color:#5a5048">Ce lien est valable ' + ttlHours + " heures et ne sert qu'une fois.</p>" +
+    '<p style="font-size:12px;color:#8a8378">Si vous n\'êtes pas à l\'origine de cette demande, ignorez ce message : ' +
+    "votre mot de passe actuel reste valable.</p>" +
+    "</div>";
+  MailApp.sendEmail({ to: email, subject: "Nouveau mot de passe — Compteur Lisier", htmlBody: html, name: "Compteur Lisier" });
+}
+
 // ------------------------------------------------------------------
 //  FEUILLE « Utilisateurs » + sessions
 // ------------------------------------------------------------------
@@ -535,7 +647,7 @@ function profileFromRow_(vals) {
     nom: getField_(vals, "Nom"),
     raison: getField_(vals, "Raison"),
     adresse: String(getField_(vals, "Adresse") || ""),
-    codePostal: String(getField_(vals, "CodePostal") || ""),
+    codePostal: cpFromCell_(getField_(vals, "CodePostal")),
     ville: String(getField_(vals, "Ville") || "")
   };
 }
@@ -543,6 +655,11 @@ function profileFromRow_(vals) {
 function formatAdresse_(p) {
   var cpVille = [String(p.codePostal || "").trim(), String(p.ville || "").trim()].filter(String).join(" ");
   return [String(p.adresse || "").trim(), cpVille].filter(String).join(", ");
+}
+/** Google Sheets convertit « 01000 » en nombre 1000 : on remet les 5 chiffres. */
+function cpFromCell_(v) {
+  if (typeof v === "number") return v ? ("00000" + Math.round(v)).slice(-5) : "";
+  return String(v || "").trim();
 }
 function isCodePostal_(v) { return /^[0-9]{5}$/.test(String(v || "").trim()); }
 function userLine_(v) {

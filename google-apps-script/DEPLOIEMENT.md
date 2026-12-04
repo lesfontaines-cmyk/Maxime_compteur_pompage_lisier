@@ -148,7 +148,7 @@ en bas du fichier puis **Exécuter**) :
 | Fonction | Effet |
 |---|---|
 | `inviteUser("email")` | Crée un accès (ou ré-invite) et envoie le lien d'inscription. |
-| `resetUserPassword("email")` | Renvoie un lien pour redéfinir le mot de passe. |
+| `resetUserPassword("email")` | Envoie un lien « nouveau mot de passe » (compte actif : mot de passe seul ; compte invité/désactivé : inscription complète). |
 | `modifierUtilisateur("email", { codePostal: "38270", ville: "Beaufort" })` | Modifie l'identité (champs : `nom`, `raison`, `adresse`, `codePostal`, `ville`) — jamais le mot de passe. |
 | `deactivateUser("email")` | Désactive l'accès et **révoque toutes ses sessions**. |
 | `listUsers()` | Liste les comptes et leur statut (dans le journal d'exécution). |
@@ -182,8 +182,17 @@ Si le fichier `Code.gs` change :
 - **Un badge « ⏳ En attente » reste affiché ?** Le téléphone était hors ligne
   au moment de la saisie. Dès que la connexion revient, l'envoi se fait tout
   seul. Grâce à l'anti-doublon, un même pompage n'est jamais compté deux fois.
-- **Mot de passe oublié ?** L'administrateur lance `resetUserPassword("email")`
-  dans Apps Script : la personne reçoit un lien pour en choisir un nouveau.
+- **Mot de passe oublié ?** L'utilisateur se débrouille **seul** : sur l'écran
+  de connexion, lien **« Mot de passe oublié ? »** → il saisit son email → il
+  reçoit un lien (valable **24 h**, utilisable **une seule fois**) qui lui demande
+  **uniquement** un nouveau mot de passe (son identité est conservée). Il est
+  alors connecté, et **ses autres appareils sont déconnectés**.
+  - Seuls les comptes **actifs** reçoivent l'email ; un compte désactivé ou une
+    inscription jamais terminée ne reçoit rien (message identique à l'écran, pour
+    ne pas révéler quels emails ont un compte).
+  - Anti-abus : au plus **un email toutes les 5 minutes** par compte.
+  - Rien reçu ? Vérifier les spams, puis l'administrateur peut toujours utiliser
+    **🔑 Réinitialiser un mot de passe…** (lien valable 72 h).
 - **Récupérer un vrai fichier Excel ?** Dans le tableur : *Fichier → Télécharger
   → Microsoft Excel (.xlsx)*.
 - **Où sont rangés les bordereaux PDF signés ?** Dans un dossier

@@ -564,6 +564,17 @@ body {
   font-size: 12.5px; color: var(--light); line-height: 1.55;
   margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border);
 }
+.auth__link {
+  display: block; margin: 14px auto 0; padding: 6px 4px;
+  background: none; border: 0; cursor: pointer;
+  font-family: var(--sans); font-size: 14px; color: var(--gold);
+  text-decoration: underline; text-underline-offset: 3px;
+}
+.auth__ok {
+  font-size: 14px; line-height: 1.5; color: var(--green);
+  margin-top: 12px; padding: 10px 12px;
+  background: rgba(61, 110, 61, .08); border-left: 3px solid var(--green);
+}
 .auth__loading { text-align: center; padding-top: 40px; color: var(--light); }
 .auth__spinner {
   width: 34px; height: 34px; margin: 0 auto 16px;
