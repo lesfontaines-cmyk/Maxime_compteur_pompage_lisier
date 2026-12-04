@@ -153,9 +153,10 @@ describe("Publication du script Google", () => {
     assert.match(r.summary, /Retour arrière effectué/);
   });
 
-  test("tests de fumée en échec (action manquante en ligne) : retour arrière", async () => {
-    // La « nouvelle » version publiée a perdu resetInfo : la fumée doit échouer.
-    const broken = CODE.replace(/^\s*if \(action === "resetInfo"\).*\n/m, "");
+  for (const [label, broken] of [
+    ["action manquante en ligne", CODE.replace(/^\s*if \(action === "resetInfo"\).*\n/m, "")],
+    ["contrôle de session cassé (clients connectés bloqués)", CODE.replace("function validateSessionToken_(ss, token) {", "function validateSessionToken_(ss, token) { throw new Error(\"boom\");")],
+  ]) test(`tests de fumée en échec (${label}) : retour arrière`, async () => {
     assert.notEqual(broken, CODE);
     const st = newState();
     // On publie une copie du dépôt dont Code.gs est cassé.

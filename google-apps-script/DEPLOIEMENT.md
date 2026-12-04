@@ -91,8 +91,10 @@ pour créer un premier accès, puis :
 2. Sur l'écran **Saisie**, saisir un volume et appuyer sur **Enregistrer le
    pompage**, puis signer.
 3. Retourner dans le tableur Google : **une nouvelle ligne** doit être apparue
-   (colonnes *Entreprise · Adresse · Intervenant* issues du **compte**).
-4. Dans l'application, l'historique affiche le badge **✓ Envoyé**.
+   (colonnes *Entreprise · Adresse · Intervenant* issues du **compte**, la
+   *Destination* et le lien du *Bordereau* chacun dans sa colonne). C'est la
+   seule preuve fiable que l'envoi est arrivé : l'application n'affiche plus de
+   badge d'envoi.
 
 ---
 
@@ -124,7 +126,8 @@ Un menu **« Compteur Lisier »** apparaît directement dans la barre de menus d
 Le même menu propose aussi **🔑 Réinitialiser un mot de passe…**,
 **✏️ Modifier un utilisateur (identité, adresse)…**, **🚫 Désactiver un accès…**
 et **👥 Lister les utilisateurs** (les comptes dont il manque le code postal ou
-la ville sont signalés « ⚠️ adresse incomplète »).
+la ville sont signalés « ⚠️ adresse incomplète »), ainsi que **🛠️ Réparer les
+données (après mise à jour)** (voir « Mettre à jour le script plus tard »).
 
 ### Corriger l'identité ou l'adresse d'un utilisateur
 
@@ -174,16 +177,35 @@ en bas du fichier puis **Exécuter**) :
 Si le fichier `Code.gs` change :
 
 1. Coller la nouvelle version dans l'éditeur Apps Script, **Enregistrer**.
-2. **Déployer → Gérer les déploiements** → crayon ✏️ (modifier) →
-   **Version : Nouvelle version** → **Déployer**.
+2. **Déployer → Gérer les déploiements** → cliquer sur le déploiement dont
+   l'**ID** est celui de l'adresse inscrite dans [`app.js`](../app.js)
+   (`ENDPOINT_URL`, `…/macros/s/<ID>/exec` ; aujourd'hui `AKfycbwP7ZXH…`) →
+   crayon ✏️ → **Version : Nouvelle version** → **Déployer**. Si Google demande
+   une autorisation, l'accepter (voir Étape 4).
 3. L'URL `/exec` **reste la même** : rien à modifier dans l'application.
+4. **Vérifier** : ouvrir l'adresse `/exec` dans un navigateur. Elle doit
+   afficher `"build":"manuel"` (code collé à la main) ou la référence GitHub.
+   Sans champ `build`, c'est encore l'ancien code : l'étape 2 a visé le mauvais
+   déploiement.
+5. Dans le tableur : menu **Compteur Lisier → 🛠️ Réparer les données**, une
+   fois (sans risque à relancer). Le compte rendu liste les comptes dont il faut
+   compléter le code postal et la ville (**✏️ Modifier un utilisateur**).
+
+> ⚠️ **Ordre important** : publier (étape 2) **avant** de réparer (étape 5),
+> sinon l'ancien code continue d'écrire des lignes à corriger.
 
 > ⚠️ **L'étape 2 est indispensable.** « Enregistrer » ne met à jour que le
 > **menu du tableur**. L'application des téléphones, elle, appelle la **version
 > publiée** : tant que l'étape 2 n'est pas faite, elle continue d'utiliser
 > l'ancien code. Ne **jamais** utiliser « Nouveau déploiement » : cela crée une
-> autre adresse que l'application n'appelle pas. Dans « Gérer les
-> déploiements », modifier celui qui existe déjà.
+> autre adresse que l'application n'appelle pas (c'est ce qui s'est produit le
+> 10 novembre 2026 : jusqu'en décembre, les clients ont utilisé le script du
+> 24 juillet). Dans « Gérer les déploiements », modifier celui qui existe déjà,
+> et **archiver** les autres : chacun est une adresse publique toujours active.
+>
+> 🔙 **Revenir en arrière** : même écran, crayon ✏️, choisir la version
+> précédente → *Déployer*. Attention : une version antérieure au 26/10/2026
+> écrirait de nouveau le lien du bordereau dans la colonne « Destination ».
 
 ## Questions fréquentes
 
@@ -192,9 +214,9 @@ Si le fichier `Code.gs` change :
 - **Plusieurs téléphones / utilisateurs ?** Oui : chaque personne se connecte
   avec **son propre compte**. Toutes les saisies arrivent dans le même tableur,
   avec l'identité de chaque intervenant.
-- **Un badge « ⏳ En attente » reste affiché ?** Le téléphone était hors ligne
-  au moment de la saisie. Dès que la connexion revient, l'envoi se fait tout
-  seul. Grâce à l'anti-doublon, un même pompage n'est jamais compté deux fois.
+- **Un pompage saisi hors ligne ?** Le téléphone le garde et l'envoie tout seul
+  dès que la connexion revient. Grâce à l'anti-doublon, un même pompage n'est
+  jamais compté deux fois.
 - **Mot de passe oublié ?** L'utilisateur se débrouille **seul** : sur l'écran
   de connexion, lien **« Mot de passe oublié ? »** → il saisit son email → il
   reçoit un lien (valable **24 h**, utilisable **une seule fois**) qui lui demande
@@ -203,7 +225,10 @@ Si le fichier `Code.gs` change :
   - Seuls les comptes **actifs** reçoivent l'email ; un compte désactivé ou une
     inscription jamais terminée ne reçoit rien (message identique à l'écran, pour
     ne pas révéler quels emails ont un compte).
-  - Anti-abus : au plus **un email toutes les 5 minutes** par compte.
+  - Anti-abus : au plus **un email toutes les 5 minutes** par compte, et
+    service suspendu jusqu'au lendemain quand il ne reste que 20 emails dans le
+    quota du jour du compte Google (réserve pour les invitations de
+    l'administrateur).
   - Rien reçu ? Vérifier les spams, puis l'administrateur peut toujours utiliser
     **🔑 Réinitialiser un mot de passe…** (lien valable 72 h).
 - **Récupérer un vrai fichier Excel ?** Dans le tableur : *Fichier → Télécharger

@@ -99,6 +99,20 @@ describe("Connexion", () => {
     assert.equal(await page.inputValue("#loginEmail"), "client@ex.fr");
     await close();
   });
+  test("panne passagère de Google au contrôle de session : l'utilisateur reste connecté", async () => {
+    for (const resp of [{ ok: false, error: "busy" }, { ok: false, error: "Exception: Service Spreadsheets failed" }]) {
+      const { page, calls, close } = await openApp({ session: () => resp });
+      await page.goto(base);
+      await page.evaluate((p) => { localStorage.setItem("lisier.session", "S"); localStorage.setItem("lisier.profile", JSON.stringify(p)); }, PROFILE);
+      await page.reload();
+      await page.waitForFunction(() => true);
+      await page.waitForTimeout(400);
+      assert.ok(lastCall(calls, "session"), "contrôle de session envoyé");
+      assert.ok(await page.isHidden("#authView"), JSON.stringify(resp) + " : toujours connecté");
+      assert.equal(await page.evaluate(() => localStorage.getItem("lisier.session")), "S");
+      await close();
+    }
+  });
 });
 
 describe("Inscription (adresse éclatée)", () => {
@@ -222,6 +236,29 @@ describe("Mot de passe oublié", () => {
     await page.goto(base + "?reset=FAUX");
     await page.waitForSelector("#loginErr:not([hidden])");
     assert.match(await page.textContent("#loginErr"), /plus valable/);
+    await close();
+  });
+
+  test("lien déjà utilisé, page rechargée alors qu'on est connecté : l'app s'ouvre sans message trompeur", async () => {
+    const { page, close } = await openApp({ resetInfo: () => ({ ok: false, error: "bad-token" }), session: () => ({ ok: true, profile: PROFILE }) });
+    await page.goto(base);
+    await page.evaluate((p) => { localStorage.setItem("lisier.session", "S"); localStorage.setItem("lisier.profile", JSON.stringify(p)); }, PROFILE);
+    await page.goto(base + "?reset=UTILISE&signup=UTILISE");
+    await page.waitForSelector("#authView", { state: "hidden" });
+    assert.ok(!page.url().includes("reset=") && !page.url().includes("signup="), "adresse nettoyée");
+    await close();
+  });
+
+  test("panne passagère à l'ouverture d'un lien : message « indisponible », le lien est gardé pour réessayer", async () => {
+    let busy = true;
+    const { page, close } = await openApp({ resetInfo: () => (busy ? { ok: false, error: "busy" } : { ok: true, email: "client@ex.fr" }) });
+    await page.goto(base + "?reset=BON");
+    await page.waitForSelector("#loginErr:not([hidden])");
+    assert.match(await page.textContent("#loginErr"), /momentanément indisponible/);
+    assert.ok(page.url().includes("reset=BON"), "lien conservé");
+    busy = false;
+    await page.reload();
+    await page.waitForSelector("#resetForm:not([hidden])");
     await close();
   });
 

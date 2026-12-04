@@ -875,6 +875,12 @@
   function getSignupTokenFromUrl() { return getUrlParam("signup"); }
   function stripSignupParam() { stripUrlParam("signup"); }
 
+  // Réponse « lien invalide ou expiré » (et non une panne passagère du serveur :
+  // « busy », exception Google…). Seule la première justifie d'abandonner le lien.
+  function isTokenRefusal(j) {
+    return !!j && j.ok === false && (!j.error || j.error === "bad-token" || j.error === "expired-token" || j.error === "expired");
+  }
+
   // Résolution de l'état d'authentification au démarrage.
   function resolveAuth() {
     _resetToken = getUrlParam("reset");
@@ -883,16 +889,26 @@
       if (!navigator.onLine) { showAuth("login", { error: "Connexion internet requise pour ouvrir le lien de nouveau mot de passe." }); return; }
       apiPost({ action: "resetInfo", token: _resetToken }).then(function (j) {
         if (j && j.ok) { showAuth("reset", { email: j.email }); return; }
-        stripUrlParam("reset");
-        _resetToken = "";
         if (j && j.error === "unknown-action") {
           // Script Google pas encore à jour : un lien envoyé par l'admin porte
           // aussi « signup= » et passe alors par le formulaire d'inscription.
+          stripUrlParam("reset");
+          _resetToken = "";
           if (getUrlParam("signup")) { resolveAuth(); return; }
           showAuth("login", { error: "Ce service n'est pas encore disponible. Contactez l'administrateur." });
           return;
         }
+        if (!isTokenRefusal(j)) {
+          // Panne passagère : le lien est peut-être encore bon, on le garde.
+          showAuth("login", { error: "Serveur momentanément indisponible. Rouvrez le lien reçu par email dans un instant." });
+          return;
+        }
+        stripUrlParam("reset");
         stripUrlParam("signup");
+        _resetToken = "";
+        // Déjà connecté (ex. lien déjà utilisé sur ce téléphone, page rechargée) :
+        // on ouvre l'app normalement, sans message trompeur.
+        if (isAuthed()) { resolveAuth(); return; }
         showAuth("login", { error: (j && j.error === "expired-token")
           ? "Ce lien a expiré. Utilisez « Mot de passe oublié ? » pour en recevoir un nouveau."
           : "Ce lien n'est plus valable (déjà utilisé ou remplacé par un plus récent). Utilisez « Mot de passe oublié ? »." });
@@ -904,8 +920,12 @@
       showAuth("loading", { text: "Ouverture du lien d'inscription…" });
       if (!navigator.onLine) { showAuth("signup", { email: "", error: "Connexion internet requise pour finaliser l'inscription." }); return; }
       apiPost({ action: "signupInfo", token: _signupToken }).then(function (j) {
-        if (j && j.ok) showAuth("signup", { email: j.email });
-        else { stripSignupParam(); showAuth("login", { error: "Ce lien d'inscription est invalide ou expiré." }); }
+        if (j && j.ok) { showAuth("signup", { email: j.email }); return; }
+        if (!isTokenRefusal(j)) { showAuth("signup", { email: "", error: "Serveur momentanément indisponible. Réessayez dans un instant." }); return; }
+        stripSignupParam();
+        _signupToken = "";
+        if (isAuthed()) { resolveAuth(); return; }
+        showAuth("login", { error: "Ce lien d'inscription est invalide ou expiré." });
       }, function () { showAuth("signup", { email: "", error: "Serveur injoignable. Réessayez." }); });
       return;
     }
@@ -915,7 +935,8 @@
       if (navigator.onLine) {
         apiPost({ action: "session", token: getSession() }).then(function (j) {
           if (j && j.ok) { if (j.profile) { setAuth(null, j.profile); renderOpDisplay(); } }
-          else { onSessionExpired(); }
+          else if (isTokenRefusal(j)) { onSessionExpired(); }
+          // Sinon (« busy », panne Google passagère) : on garde la session en cache.
         }, function () { /* réseau incertain : on garde la session en cache */ });
       }
       return;

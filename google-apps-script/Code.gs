@@ -27,6 +27,9 @@
  * demande QUE son nouveau mot de passe. L'administrateur peut aussi en envoyer
  * un via le menu « Réinitialiser un mot de passe… ».
  *
+ * Après une mise à jour : menu « Compteur Lisier » → « Réparer les données »
+ * (une fois ; sans risque à relancer). Voir reparerDonnees().
+ *
  * Voir DEPLOIEMENT.md pour la mise en place pas à pas.
  */
 
@@ -67,6 +70,10 @@ var RESET_COOLDOWN_MIN = 5;  // délai mini entre deux demandes « mot de passe 
 var RESET_PREFIX = "R:";     // marque les jetons « mot de passe oublié » (voir handleForgot_)
 var HASH_ITER = 5000;        // itérations de hachage du mot de passe
 var MIN_PASSWORD = 8;        // longueur minimale du mot de passe
+// Emails gardés en réserve pour l'administrateur (invitations, liens) : quand le
+// quota quotidien d'emails du compte Google descend à ce niveau, « mot de passe
+// oublié » (appelable par n'importe qui) est suspendu jusqu'au lendemain.
+var MAIL_RESERVE = 20;
 
 // ------------------------------------------------------------------
 //  POINTS D'ENTRÉE HTTP
@@ -184,6 +191,9 @@ function handleSignupInfo_(ss, data) {
 function handleForgot_(ss, data) {
   var email = lc_(data.email);
   if (!email || email.indexOf("@") < 1) return json({ ok: false, error: "invalid" });
+  // Quota d'emails presque épuisé (abus ou journée chargée) : même réponse pour
+  // TOUS les emails (ne révèle rien), et la réserve reste à l'administrateur.
+  if (MailApp.getRemainingDailyQuota() <= MAIL_RESERVE) return json({ ok: false, error: "mail" });
   var sheet = usersSheet_(ss);
   var u = userRowByEmail_(sheet, email);
   if (!u || getField_(u.values, "Statut") !== "actif") return json({ ok: true });
@@ -311,8 +321,28 @@ function handlePump_(ss, data) {
   var dateStr = Utilities.formatDate(ts, tz, "dd/MM/yyyy");
   var heureStr = Utilities.formatDate(ts, tz, "HH:mm");
 
-  sheet.appendRow([dateStr, heureStr, entreprise, adresse, personne, volume, destination, fileUrl]);
+  appendByHeaders_(sheet, {
+    "Date": dateStr, "Heure": heureStr, "Entreprise": entreprise, "Adresse": adresse,
+    "Intervenant": personne, "Volume (L)": volume, "Destination": destination, "Bordereau": fileUrl
+  });
   return json({ ok: true, fileUrl: fileUrl });
+}
+
+/**
+ * Ajoute une ligne en plaçant chaque valeur sous la colonne qui porte son NOM
+ * (et non selon sa position) : une colonne déplacée ou ajoutée à la main dans le
+ * tableur ne décale plus rien. Une colonne absente est recréée en fin de ligne.
+ */
+function appendByHeaders_(sheet, values) {
+  var header = sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 1)).getValues()[0]
+    .map(function (h) { return String(h).trim(); });
+  Object.keys(values).forEach(function (name) {
+    if (header.indexOf(name) === -1) {
+      header.push(name);
+      sheet.getRange(1, header.length).setValue(name).setFontWeight("bold");
+    }
+  });
+  sheet.appendRow(header.map(function (h) { return values.hasOwnProperty(h) ? values[h] : ""; }));
 }
 
 // ------------------------------------------------------------------
@@ -325,6 +355,9 @@ function handlePump_(ss, data) {
  * l'email OU l'appeler ainsi : inviteUser("prenom.nom@exemple.fr")
  */
 function inviteUser(email) {
+  return withScriptLock_(function () { return inviteUser_(email); });
+}
+function inviteUser_(email) {
   email = lc_(email);
   if (!email || email.indexOf("@") < 1) throw new Error("Email invalide : " + email);
   var ss = adminSS_();
@@ -365,6 +398,9 @@ function inviteUser(email) {
  * un compte désactivé, cela le réactive à la finalisation).
  */
 function resetUserPassword(email) {
+  return withScriptLock_(function () { return resetUserPassword_(email); });
+}
+function resetUserPassword_(email) {
   email = lc_(email);
   var ss = adminSS_();
   var sheet = usersSheet_(ss);
@@ -385,6 +421,9 @@ function resetUserPassword(email) {
 
 /** Désactive un accès et révoque ses sessions. */
 function deactivateUser(email) {
+  return withScriptLock_(function () { return deactivateUser_(email); });
+}
+function deactivateUser_(email) {
   email = lc_(email);
   var sheet = usersSheet_(adminSS_());
   var u = userRowByEmail_(sheet, email);
@@ -407,6 +446,9 @@ function deactivateUser(email) {
  * ouverture de l'application (avec réseau), sans reconnexion.
  */
 function modifierUtilisateur(email, champs) {
+  return withScriptLock_(function () { return modifierUtilisateur_(email, champs); });
+}
+function modifierUtilisateur_(email, champs) {
   email = lc_(email);
   champs = champs || {};
   var sheet = usersSheet_(adminSS_());
@@ -450,6 +492,17 @@ function adminSS_() {
   return SHEET_ID ? SpreadsheetApp.openById(SHEET_ID) : SpreadsheetApp.getActiveSpreadsheet();
 }
 
+/**
+ * Exécute fn avec le même verrou que les requêtes de l'application : une action
+ * de l'administrateur (ex. désactivation) ne peut plus être écrasée par une
+ * connexion qui réécrit la même ligne au même moment.
+ */
+function withScriptLock_(fn) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
 // ------------------------------------------------------------------
 //  MENU DANS LE TABLEUR (pour saisir l'email sans toucher au code)
 // ------------------------------------------------------------------
@@ -464,6 +517,7 @@ function onOpen() {
     .addSeparator()
     .addItem("👥 Lister les utilisateurs", "menuListUsers")
     .addItem("🔧 Mettre à jour les colonnes du tableur", "promptMajColonnes")
+    .addItem("🛠️ Réparer les données (après mise à jour)", "promptReparerDonnees")
     .addToUi();
 }
 
@@ -561,14 +615,156 @@ function menuListUsers() {
  * À lancer depuis l'éditeur : choisir « majColonnesTableur » puis ▶ Exécuter.
  */
 function majColonnesTableur() {
-  getOrCreateDataSheet_(adminSS_());
+  withScriptLock_(function () { getOrCreateDataSheet_(adminSS_()); });
   Logger.log("Colonnes du tableur à jour :\n" + HEADERS.join(" | "));
 }
 
 function promptMajColonnes() {
-  getOrCreateDataSheet_(adminSS_());
+  withScriptLock_(function () { getOrCreateDataSheet_(adminSS_()); });
   var ui = SpreadsheetApp.getUi();
   ui.alert("Tableur à jour", "Colonnes :\n" + HEADERS.join(" | "), ui.ButtonSet.OK);
+}
+
+// ------------------------------------------------------------------
+//  RÉPARATION DES DONNÉES (après la mise à jour de décembre 2026)
+// ------------------------------------------------------------------
+// De juillet à décembre 2026, l'application appelait par erreur une ANCIENNE
+// version du script (celle du 24 juillet), qui :
+//  • n'enregistrait pas la destination (elle figure pourtant sur le bordereau PDF) ;
+//  • écrivait le lien du bordereau dans la colonne « Destination » quand cette
+//    colonne avait été créée depuis le menu ;
+//  • ignorait le code postal et la ville saisis à l'inscription ;
+//  • ne supprimait pas le lien en attente d'un compte désactivé.
+// reparerDonnees() corrige ce qui peut l'être et liste le reste. Sans risque à
+// relancer (ne touche que ce qui est encore à corriger). Un pompage n'est
+// jamais supprimé ni déplacé.
+
+var LIEN_BORDEREAU_RE = /^(https:\/\/(drive|docs)\.google\.com\/|ERREUR PDF)/;
+
+/** Répare les données ; renvoie (et journalise) un compte rendu lisible. */
+function reparerDonnees(maxMs) {
+  var t0 = nowMs_();
+  maxMs = maxMs || 4.5 * 60 * 1000; // une exécution Apps Script est limitée à 6 min
+  var ss = adminSS_();
+  var r = { liens: 0, destinations: 0, sansDestination: 0, restants: 0, jetons: 0, incomplets: [] };
+
+  withScriptLock_(function () {
+    // 1) Liens de bordereau écrits dans « Destination » : remis sous « Bordereau ».
+    var sheet = getOrCreateDataSheet_(ss);
+    var col = headerCols_(sheet), dc = col["Destination"], bc = col["Bordereau"];
+    var last = sheet.getLastRow();
+    if (last >= 2 && dc && bc) {
+      var d = sheet.getRange(2, dc, last - 1, 1).getValues();
+      var b = sheet.getRange(2, bc, last - 1, 1).getValues();
+      for (var i = 0; i < d.length; i++) {
+        var v = String(d[i][0]).trim();
+        if (!String(b[i][0]).trim() && LIEN_BORDEREAU_RE.test(v)) {
+          sheet.getRange(i + 2, bc).setValue(v);
+          sheet.getRange(i + 2, dc).setValue("");
+          r.liens++;
+        }
+      }
+    }
+    // 2) Comptes désactivés : lien d'invitation / de réinitialisation annulé.
+    var us = usersSheet_(ss), ul = us.getLastRow();
+    if (ul >= 2) {
+      var all = us.getRange(2, 1, ul - 1, USERS_HEADERS.length).getValues();
+      for (var k = 0; k < all.length; k++) {
+        if (getField_(all[k], "Statut") === "desactive" && String(getField_(all[k], "JetonHash") || "")) {
+          setField_(all[k], "JetonHash", "");
+          setField_(all[k], "JetonExp", "");
+          writeRow_(us, k + 2, all[k]);
+          r.jetons++;
+        }
+      }
+    }
+  });
+
+  // 3) Destination manquante : relue sur le bordereau PDF (Drive). Lecture hors
+  //    verrou (lente) ; chaque écriture revérifie la ligne sous verrou.
+  var sh = ss.getSheetByName(DATA_SHEET);
+  var c2 = sh ? headerCols_(sh) : {}, dc2 = c2["Destination"], bc2 = c2["Bordereau"];
+  var l2 = sh ? sh.getLastRow() : 0;
+  if (l2 >= 2 && dc2 && bc2) {
+    var dd = sh.getRange(2, dc2, l2 - 1, 1).getValues();
+    var bb = sh.getRange(2, bc2, l2 - 1, 1).getValues();
+    for (var j = 0; j < dd.length; j++) {
+      var url = String(bb[j][0]).trim();
+      if (String(dd[j][0]).trim() || !/^https:\/\/(drive|docs)\.google\.com\//.test(url)) continue;
+      if (nowMs_() - t0 > maxMs) { r.restants++; continue; }
+      var dest = destinationFromPdf_(url);
+      if (!dest) { r.sansDestination++; continue; }
+      withScriptLock_(function () {
+        var row = j + 2;
+        if (String(sh.getRange(row, bc2).getValues()[0][0]).trim() === url &&
+            !String(sh.getRange(row, dc2).getValues()[0][0]).trim()) {
+          sh.getRange(row, dc2).setValue(dest);
+          r.destinations++;
+        }
+      });
+    }
+  }
+
+  // 4) Comptes actifs sans code postal ou ville (à compléter par l'admin).
+  var u2 = usersSheet_(ss), n2 = u2.getLastRow();
+  if (n2 >= 2) {
+    u2.getRange(2, 1, n2 - 1, USERS_HEADERS.length).getValues().forEach(function (v) {
+      var p = profileFromRow_(v);
+      if (getField_(v, "Statut") === "actif" && (!p.codePostal || !p.ville)) r.incomplets.push(p.email);
+    });
+  }
+
+  var txt = "Liens de bordereau remis dans la bonne colonne : " + r.liens +
+    "\nDestinations retrouvées sur les bordereaux PDF : " + r.destinations +
+    "\nPompages sans destination sur le PDF (avant le 23/10/2026 ou sans choix) : " + r.sansDestination +
+    "\nLiens en attente annulés (comptes désactivés) : " + r.jetons +
+    (r.restants ? "\n\n⏳ Temps écoulé : " + r.restants + " bordereau(x) restent à lire. RELANCER la réparation." : "") +
+    "\n\nComptes à compléter (code postal / ville) : " + (r.incomplets.length
+      ? r.incomplets.length + "\n• " + r.incomplets.join("\n• ") +
+        "\n→ menu « Modifier un utilisateur (identité, adresse)… »"
+      : "aucun");
+  Logger.log(txt);
+  r.texte = txt;
+  return r;
+}
+
+function promptReparerDonnees() {
+  var ui = SpreadsheetApp.getUi();
+  try {
+    var r = reparerDonnees();
+    ui.alert("Réparation des données", r.texte, ui.ButtonSet.OK);
+  } catch (e) {
+    ui.alert("Erreur", String(e), ui.ButtonSet.OK);
+  }
+}
+
+/** { nom de colonne: numéro (1 = A) } pour la ligne d'en-tête. */
+function headerCols_(sheet) {
+  var out = {}, lc = sheet.getLastColumn();
+  if (lc < 1) return out;
+  sheet.getRange(1, 1, 1, lc).getValues()[0].forEach(function (h, i) {
+    h = String(h).trim();
+    if (h && !out[h]) out[h] = i + 1;
+  });
+  return out;
+}
+
+/**
+ * Lit la destination écrite sur un bordereau PDF de l'application (texte en
+ * clair juste après le libellé « DESTINATION DU LISIER »). "" si absente.
+ */
+function destinationFromPdf_(url) {
+  var m = String(url).match(/\/d\/([A-Za-z0-9_-]{10,})/) || String(url).match(/[?&]id=([A-Za-z0-9_-]{10,})/);
+  if (!m) return "";
+  var s;
+  try { s = DriveApp.getFileById(m[1]).getBlob().getDataAsString("ISO-8859-1"); } catch (e) { return ""; }
+  var i = s.indexOf("DESTINATION DU LISIER");
+  if (i < 0) return "";
+  var t = s.slice(i, i + 600).match(/\(((?:[^()\\]|\\.)*)\)\s*Tj/);
+  if (!t) return "";
+  if (/pandage/i.test(t[1])) return "Épandage";
+  if (/thanisation/i.test(t[1])) return "Méthanisation";
+  return "";
 }
 
 // ------------------------------------------------------------------

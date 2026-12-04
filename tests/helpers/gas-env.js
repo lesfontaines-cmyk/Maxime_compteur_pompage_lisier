@@ -51,6 +51,7 @@ function makeSheet(name) {
           rows[r - 1][c - 1] = coerce(x);
           return this;
         },
+        getValue() { return this.getValues()[0][0]; },
         setFontWeight() { return this; },
         createTextFinder(t) {
           return {
@@ -79,16 +80,23 @@ function makeSheet(name) {
 
 /**
  * Crée un environnement neuf. Options :
- *   code : source à exécuter (défaut : google-apps-script/Code.gs)
- *   now  : date de départ (ms)
+ *   code  : source à exécuter (défaut : google-apps-script/Code.gs)
+ *   now   : date de départ (ms)
+ *   from  : autre environnement dont on reprend le tableur, le Drive, les emails
+ *           et l'horloge (simule la publication d'une autre version du script
+ *           sur les MÊMES données)
+ *   mailQuota : emails encore autorisés aujourd'hui (défaut 100, compte gratuit)
  */
 function makeEnv(opts = {}) {
   const source = opts.code || fs.readFileSync(CODE_PATH, "utf8");
-  const sheets = {};
-  const mails = [];
-  const files = [];
-  let clock = opts.now || Date.parse("2026-12-04T09:00:00Z");
+  const shared = opts.from ? opts.from.state : null;
+  const sheets = shared ? shared.sheets : {};
+  const mails = shared ? shared.mails : [];
+  const files = shared ? shared.files : [];
+  let clock = opts.now || (opts.from ? opts.from.now() : Date.parse("2026-12-04T09:00:00Z"));
   let mailError = null;
+  let mailQuota = opts.mailQuota === undefined ? 100 : opts.mailQuota;
+  const locks = { taken: 0, held: 0 };
 
   const ss = {
     getSheetByName: (n) => Object.values(sheets).find((s) => s.name === n) || null,
@@ -104,7 +112,15 @@ function makeEnv(opts = {}) {
   }
   const ctx = {
     Date: FakeDate, JSON, Math, String, Number, Array, Object, Error, RegExp, console,
-    LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
+    LockService: {
+      getScriptLock: () => {
+        let mine = false;
+        return {
+          waitLock() { if (locks.held) throw new Error("Verrou déjà pris (appel imbriqué ?)"); locks.held = 1; locks.taken++; mine = true; },
+          releaseLock() { if (mine) { locks.held = 0; mine = false; } },
+        };
+      },
+    },
     SpreadsheetApp: {
       openById: () => ss,
       getActiveSpreadsheet: () => ss,
@@ -122,19 +138,35 @@ function makeEnv(opts = {}) {
       getUuid: () => crypto.randomUUID(),
       formatDate: (d) => new RealDate(d).toISOString(),
       base64Decode: (s) => Buffer.from(s, "base64"),
-      newBlob: (bytes, type, name) => ({ bytes, type, name }),
+      newBlob: (bytes, type, name) => ({
+        bytes, type, name,
+        getDataAsString: (cs) => Buffer.from(bytes).toString(/8859|latin/i.test(cs || "") ? "latin1" : "utf8"),
+      }),
     },
     MailApp: {
       sendEmail: (m) => {
         if (mailError) throw new Error(mailError);
+        if (mailQuota <= 0) throw new Error("Service invoked too many times for one day: email.");
+        mailQuota--;
         mails.push(m);
       },
+      getRemainingDailyQuota: () => mailQuota,
     },
     Logger: { log() {} },
     DriveApp: {
       getFolderById: () => ({
-        createFile: (blob) => { files.push(blob); return { getUrl: () => "https://drive.example/f/" + files.length }; },
+        createFile: (blob) => {
+          files.push(blob);
+          const id = "FAKEFILEID" + String(files.length).padStart(4, "0");
+          blob.id = id;
+          return { getUrl: () => `https://drive.google.com/file/d/${id}/view?usp=drivesdk` };
+        },
       }),
+      getFileById: (id) => {
+        const f = files.find((b) => b.id === id);
+        if (!f) throw new Error("Fichier introuvable : " + id);
+        return { getBlob: () => f };
+      },
     },
     ScriptApp: { getProjectTriggers: () => [] },
   };
@@ -153,10 +185,12 @@ function makeEnv(opts = {}) {
   };
 
   return {
-    ctx, ss, sheets, mails, files, post, get, lastMail, linkOf, usersRow,
+    ctx, ss, sheets, mails, files, post, get, lastMail, linkOf, usersRow, locks,
+    state: { sheets, mails, files },
     advance(ms) { clock += ms; },
     now: () => clock,
     failMail(msg) { mailError = msg || null; },
+    setMailQuota(n) { mailQuota = n; },
   };
 }
 

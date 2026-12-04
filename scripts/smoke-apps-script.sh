@@ -35,5 +35,11 @@ check "Connexion : identifiants faux refusés" "$(post '{"action":"login","email
 check "Lien de nouveau mot de passe : faux lien refusé" "$(post '{"action":"resetInfo","token":"ci-smoke"}' | field error)" "bad-token"
 check "Mot de passe oublié : service disponible" "$(post '{"action":"forgotPassword","email":"ci-smoke@invalid.example"}' | field ok)" "true"
 check "Inscription : faux lien refusé" "$(post '{"action":"signupInfo","token":"ci-smoke"}' | field ok)" "false"
+# Chemins authentifiés (lecture des comptes) : un faux jeton doit être refusé
+# PROPREMENT — une erreur ici veut dire que les clients connectés seraient bloqués.
+S="$(post '{"action":"session","token":"ci-smoke"}')"
+check "Session : faux jeton refusé" "$(printf '%s' "$S" | field ok)" "false"
+check "Session : aucune erreur serveur" "$(printf '%s' "$S" | field error)" "<absent>"
+check "Pompage : refusé sans session valide (rien écrit)" "$(post '{"action":"pump","token":"ci-smoke","volumeL":1}' | field error)" "unauthorized"
 
 exit "$FAILED"
