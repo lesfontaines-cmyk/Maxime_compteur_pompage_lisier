@@ -1,0 +1,21 @@
+{
+  "name": "compteur-lisier",
+  "version": "1.0.0",
+  "private": true,
+  "description": "PWA Compteur Lisier (Charles Murgat) : tests et outils de publication",
+  "scripts": {
+    "test": "node --test \"tests/*.test.js\"",
+    "test:server": "node --test tests/server.test.js",
+    "test:app": "node --test tests/app.test.js",
+    "test:deploy": "node --test tests/deploy.test.js",
+    "test:static": "node --test tests/static.test.js",
+    "check:cache": "node scripts/check-cache-version.js",
+    "smoke": "bash scripts/smoke-apps-script.sh"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}

@@ -1,0 +1,106 @@
+# CI : tests à chaque envoi + publication automatique du script Google
+# quand main change. Guide : google-apps-script/PUBLICATION-AUTOMATIQUE.md
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Essai à blanc : vérifier la configuration Google sans rien publier"
+        type: boolean
+        default: false
+      force_deploy:
+        description: "Republier le script Google même s'il n'a pas changé"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Installer les dépendances
+        run: npm ci --no-audit --no-fund
+
+      - name: Installer le navigateur de test
+        run: npx playwright install --with-deps chromium
+
+      - name: Contrôle des scripts shell
+        run: shellcheck scripts/*.sh
+
+      - name: Version du cache (CACHE_VERSION) incrémentée si l'app change
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: node scripts/check-cache-version.js "$BASE"
+
+      - name: Tests (script Google, application, publication, contrôles)
+        run: npm test
+
+  deploy-apps-script:
+    name: Publication du script Google
+    needs: tests
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: production
+    concurrency:
+      group: deploy-apps-script
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Configuration présente ?
+        id: cfg
+        env:
+          HAS_SECRET: ${{ secrets.CLASPRC_JSON != '' }}
+          SCRIPT_ID: ${{ vars.APPS_SCRIPT_ID }}
+          DEPLOYMENT_ID: ${{ vars.APPS_SCRIPT_DEPLOYMENT_ID }}
+        run: |
+          if [ "$HAS_SECRET" = "true" ] && [ -n "$SCRIPT_ID" ] && [ -n "$DEPLOYMENT_ID" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Publication automatique non configurée (secret CLASPRC_JSON, variables APPS_SCRIPT_ID / APPS_SCRIPT_DEPLOYMENT_ID) : étape ignorée."
+            echo "ℹ️ Publication automatique du script Google **non configurée** : rien publié. Voir google-apps-script/PUBLICATION-AUTOMATIQUE.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Installer clasp (outil officiel Google)
+        if: steps.cfg.outputs.ready == 'true'
+        run: npm install --global --no-audit --no-fund @google/clasp@3.4.1
+
+      - name: Publier, vérifier en ligne (retour arrière si échec)
+        if: steps.cfg.outputs.ready == 'true'
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          SCRIPT_ID: ${{ vars.APPS_SCRIPT_ID }}
+          DEPLOYMENT_ID: ${{ vars.APPS_SCRIPT_DEPLOYMENT_ID }}
+          BUILD_ID: ${{ github.sha }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+          FORCE_DEPLOY: ${{ inputs.force_deploy && 'true' || 'false' }}
+        run: bash scripts/deploy-apps-script.sh

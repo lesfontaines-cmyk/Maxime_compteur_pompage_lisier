@@ -165,6 +165,12 @@ en bas du fichier puis **Exécuter**) :
 
 ## Mettre à jour le script plus tard
 
+> 💡 **Publication automatique** : une fois
+> [`PUBLICATION-AUTOMATIQUE.md`](PUBLICATION-AUTOMATIQUE.md) mis en place,
+> plus rien à faire à la main — GitHub teste, publie et vérifie le script à
+> chaque modification de `main`. La méthode manuelle ci-dessous reste valable
+> en attendant.
+
 Si le fichier `Code.gs` change :
 
 1. Coller la nouvelle version dans l'éditeur Apps Script, **Enregistrer**.

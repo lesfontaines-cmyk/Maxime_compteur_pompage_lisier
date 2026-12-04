@@ -33,6 +33,12 @@
 // ------------------------------------------------------------------
 //  CONFIGURATION
 // ------------------------------------------------------------------
+// Identifiant de la version publiée. Remplacé automatiquement par la CI
+// (référence du commit GitHub) au moment de la publication ; « manuel » si le
+// code a été collé à la main. Visible sur l'adresse /exec (GET) : permet de
+// vérifier QUELLE version tourne réellement.
+var BUILD = "manuel";
+
 // Tableur cible (Google Sheet). Vide = tableur auquel le script est rattaché.
 var SHEET_ID = "1xPk6AUAe6gHjqDAIR127QpAm0K0CP4dRLzn3XZ40XKk";
 
@@ -68,7 +74,7 @@ var MIN_PASSWORD = 8;        // longueur minimale du mot de passe
 
 /** Vérification simple depuis un navigateur. */
 function doGet() {
-  return json({ ok: true, service: "Compteur Lisier", time: new Date().toISOString() });
+  return json({ ok: true, service: "Compteur Lisier", build: BUILD, time: new Date().toISOString() });
 }
 
 /** Toutes les requêtes de l'application passent par ici (routées par `action`). */

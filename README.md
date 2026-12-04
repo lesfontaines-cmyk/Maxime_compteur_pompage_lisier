@@ -105,6 +105,20 @@ L'icône 💧 apparaît alors comme une vraie application.
 
 ---
 
+## ✅ Tests, CI et publication
+
+- **À chaque envoi sur GitHub**, la CI (GitHub Actions) lance 58 tests : script
+  Google exécuté dans un faux environnement Google, application testée dans un
+  vrai navigateur (Chromium), script de publication (retours arrière compris),
+  contrôles de cohérence (dont l'oubli d'incrémenter `CACHE_VERSION`).
+- **Quand `main` change**, le site est republié par GitHub Pages et — une fois
+  configuré — le **script Google est publié automatiquement**, vérifié en
+  ligne, et remis à la version précédente en cas d'échec :
+  [`google-apps-script/PUBLICATION-AUTOMATIQUE.md`](google-apps-script/PUBLICATION-AUTOMATIQUE.md).
+- **Surveillance quotidienne** du script en ligne (workflow « Surveillance »).
+- En local : `npm ci` puis `npm test` (ou `npm run smoke` pour tester le
+  script en ligne).
+
 ## 🛠️ Développement / test en local
 
 Servir le dossier avec n'importe quel serveur statique, par exemple :

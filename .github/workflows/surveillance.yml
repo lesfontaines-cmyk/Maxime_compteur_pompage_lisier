@@ -1,0 +1,27 @@
+# Surveillance quotidienne du script Google EN LIGNE (adresse appelée par
+# l'app). Requêtes sans effet (faux email, faux jeton). En cas d'échec, GitHub
+# prévient par email le propriétaire du dépôt.
+name: Surveillance
+
+on:
+  schedule:
+    - cron: "17 5 * * *" # tous les jours vers 6 h / 7 h (heure de Paris)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Script Google en ligne
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Tests de fumée sur le script en ligne
+        run: bash scripts/smoke-apps-script.sh
