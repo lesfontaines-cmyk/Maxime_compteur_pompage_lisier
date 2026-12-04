@@ -4,6 +4,8 @@
 // garder l'ancienne version.
 //
 // Usage : node scripts/check-cache-version.js <commit-de-référence>
+// STRICT_BASE=true (sur main) : une référence introuvable est signalée par un
+// avertissement visible dans GitHub au lieu d'être ignorée en silence.
 "use strict";
 const { execFileSync } = require("child_process");
 
@@ -30,13 +32,13 @@ function git(...args) { return execFileSync("git", args, { encoding: "utf8" }); 
 
 function main() {
   const baseRef = process.argv[2];
-  if (!baseRef || /^0+$/.test(baseRef)) {
-    console.log("Pas de commit de référence : vérification ignorée.");
+  const skip = (msg) => {
+    console.log(process.env.STRICT_BASE === "true" ? `::warning::${msg} Vérifiez CACHE_VERSION à la main.` : msg);
     return 0;
-  }
-  try { git("cat-file", "-e", baseRef + "^{commit}"); } catch (_) {
-    console.log(`Commit de référence ${baseRef} introuvable (historique réécrit ?) : vérification ignorée.`);
-    return 0;
+  };
+  if (!baseRef || /^0+$/.test(baseRef)) return skip("Pas de commit de référence : vérification CACHE_VERSION ignorée.");
+  try { execFileSync("git", ["cat-file", "-e", baseRef + "^{commit}"], { stdio: "ignore" }); } catch (_) {
+    return skip(`Commit de référence ${baseRef} introuvable (historique réécrit ?) : vérification CACHE_VERSION ignorée.`);
   }
   const changed = git("diff", "--name-only", baseRef, "HEAD").split("\n").filter(Boolean);
   const newSw = require("fs").readFileSync(SW, "utf8");

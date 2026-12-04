@@ -19,8 +19,10 @@ on:
 permissions:
   contents: read
 
+# Un essai à blanc a son propre groupe : il ne doit jamais remplacer (annuler)
+# une publication en attente sur main.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ inputs.dry_run && '-essai' || '' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -28,6 +30,9 @@ jobs:
     name: Tests
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read # lire la dernière CI réussie de main (contrôle CACHE_VERSION)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,10 +53,33 @@ jobs:
       - name: Contrôle des scripts shell
         run: shellcheck scripts/*.sh
 
+      # Référence : sur main, le dernier commit dont la CI a réussi (ce que les
+      # téléphones ont reçu en dernier « proprement ») — pas seulement le commit
+      # précédent, qui a pu échouer avec le même oubli. Ailleurs : la base de la
+      # proposition de modification, ou le commit précédent de la branche.
       - name: Version du cache (CACHE_VERSION) incrémentée si l'app change
         env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-        run: node scripts/check-cache-version.js "$BASE"
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          BASE="$BEFORE"
+          STRICT_BASE=false
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            BASE="$PR_BASE"
+          elif [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            STRICT_BASE=true
+            LAST_OK="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty' || true)"
+            if [ -n "$LAST_OK" ] && git merge-base --is-ancestor "$LAST_OK" HEAD 2>/dev/null; then
+              BASE="$LAST_OK"
+            fi
+          fi
+          if [ -n "$BASE" ] && ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$BASE" || true
+          fi
+          echo "Référence : ${BASE:-aucune}"
+          STRICT_BASE="$STRICT_BASE" node scripts/check-cache-version.js "$BASE"
 
       - name: Tests (script Google, application, publication, contrôles)
         run: npm test
@@ -64,7 +92,7 @@ jobs:
     timeout-minutes: 15
     environment: production
     concurrency:
-      group: deploy-apps-script
+      group: deploy-apps-script${{ inputs.dry_run && '-essai' || '' }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,9 +118,12 @@ jobs:
             echo "ℹ️ Publication automatique du script Google **non configurée** : rien publié. Voir google-apps-script/PUBLICATION-AUTOMATIQUE.md" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Installer clasp (outil officiel Google)
+      # clasp ET toutes ses dépendances sont figés par tools/clasp/package-lock.json
+      # (empreintes d'intégrité vérifiées par npm ci). Aucun script d'installation
+      # n'est exécuté (--ignore-scripts).
+      - name: Installer clasp (outil officiel Google, version figée)
         if: steps.cfg.outputs.ready == 'true'
-        run: npm install --global --no-audit --no-fund @google/clasp@3.4.1
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix tools/clasp
 
       - name: Publier, vérifier en ligne (retour arrière si échec)
         if: steps.cfg.outputs.ready == 'true'
@@ -103,4 +134,11 @@ jobs:
           BUILD_ID: ${{ github.sha }}
           DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
           FORCE_DEPLOY: ${{ inputs.force_deploy && 'true' || 'false' }}
-        run: bash scripts/deploy-apps-script.sh
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Relance d'une ancienne CI : ne jamais remettre en ligne un code dépassé.
+          MAIN_TIP="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" \
+            || { echo "::error::Impossible de lire le dernier commit de main."; exit 1; }
+          export MAIN_TIP
+          export CLASP="$GITHUB_WORKSPACE/tools/clasp/node_modules/.bin/clasp"
+          bash scripts/deploy-apps-script.sh

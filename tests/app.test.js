@@ -47,12 +47,21 @@ async function openApp(handlers = {}) {
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
   const calls = [];
-  await page.route(/script\.google(usercontent)?\.com/, async (route) => {
-    const body = JSON.parse(route.request().postData() || "{}");
-    calls.push(body);
-    const h = handlers[body.action];
-    const resp = h ? await h(body) : { ok: false, error: "unknown-action" };
-    await route.fulfill({ contentType: "application/json", body: JSON.stringify(resp) });
+  // AUCUNE requête ne sort de la machine : l'app (127.0.0.1) est servie
+  // normalement, le script Google est simulé, le reste (polices Google…) reçoit
+  // une réponse vide. Les tests ne dépendent donc ni du réseau ni de Google.
+  await context.route("**/*", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.hostname === "127.0.0.1") return route.continue();
+    if (/(^|\.)script\.google(usercontent)?\.com$/.test(url.hostname)) {
+      const body = JSON.parse(route.request().postData() || "{}");
+      calls.push(body);
+      const h = handlers[body.action];
+      const resp = h ? await h(body) : { ok: false, error: "unknown-action" };
+      return route.fulfill({ contentType: "application/json", body: JSON.stringify(resp) });
+    }
+    const css = route.request().resourceType() === "stylesheet";
+    return route.fulfill({ status: 200, contentType: css ? "text/css" : "application/octet-stream", body: "" });
   });
   const close = async () => {
     await context.close();

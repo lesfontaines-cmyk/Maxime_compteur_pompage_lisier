@@ -3,6 +3,9 @@
 // L'état du projet distant (fichiers HEAD, versions, déploiements) est dans
 // le fichier JSON désigné par FAKE_CLASP_STATE. FAKE_CLASP_FAIL liste les
 // commandes à faire échouer (ex. "push,update-deployment").
+// FAKE_CLASP_SOFTFAIL imite le vrai clasp 3.4.1, qui affiche l'erreur mais
+// TERMINE AVEC LE CODE 0 (ex. refus HTTP 400 de Google) : rien sur la sortie
+// standard, aucun changement. "cmd" = tous les appels, "cmd#N" = le N-ième.
 "use strict";
 const fs = require("fs");
 const path = require("path");
@@ -18,6 +21,14 @@ save();
 
 const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 if ((process.env.FAKE_CLASP_FAIL || "").split(",").includes(cmd)) die(`échec simulé de ${cmd}`);
+{
+  const n = state.calls.filter((c) => c.split(" ")[0] === cmd).length; // rang de cet appel
+  const soft = (process.env.FAKE_CLASP_SOFTFAIL || "").split(",").filter(Boolean);
+  if (soft.includes(cmd) || soft.includes(`${cmd}#${n}`)) {
+    console.error(`GaxiosError: Request failed with status code 400 (échec silencieux simulé de ${cmd})`);
+    process.exit(0);
+  }
+}
 
 // Autorisation : fichier désigné par clasp_config_auth, JSON valide.
 const auth = process.env.clasp_config_auth;

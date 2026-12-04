@@ -12,7 +12,7 @@ version précédente** si la vérification échoue.
 
 À chaque envoi sur GitHub (toutes branches) :
 
-1. **Tests** (≈ 1 min) : 58 tests — script Google exécuté dans un faux
+1. **Tests** (≈ 2 min) : 70 tests — script Google exécuté dans un faux
    environnement Google, application testée dans un vrai navigateur, script de
    publication testé (retours arrière compris), contrôles de cohérence.
 2. **Si la branche est `main` et que les tests passent** :
@@ -20,34 +20,76 @@ version précédente** si la vérification échoue.
      GitHub : identique → rien n'est publié ;
    - sinon : envoi du code, publication d'une **nouvelle version sur le
      déploiement existant** (l'adresse appelée par l'app ne change pas) ;
+   - chaque étape est **revérifiée chez Google** (l'outil `clasp` peut
+     annoncer un succès alors que Google a refusé) ;
    - **vérification en ligne** : la nouvelle version doit répondre, puis des
      tests sans effet (faux email, faux lien) doivent passer ;
-   - **échec → retour arrière automatique** sur la version précédente, et
-     GitHub vous prévient par email.
+   - **échec → retour arrière automatique** sur la version précédente (lui
+     aussi revérifié), et GitHub vous prévient par email ;
+   - une **ancienne CI relancée** ne republie jamais un code dépassé.
 
 En plus, une **surveillance quotidienne** (workflow « Surveillance ») teste le
 script en ligne chaque matin et vous prévient s'il ne répond plus correctement.
 
-## Sécurité
+## Sécurité : ce qu'il faut savoir
 
-- L'autorisation Google est stockée dans les **secrets chiffrés** de GitHub,
-  réservée à l'environnement `production`, **utilisable uniquement depuis
-  `main`**. Elle n'apparaît jamais dans les journaux et n'est jamais donnée à
-  une proposition de modification venant de l'extérieur.
-- Les outils utilisés sont figés sur des versions précises (actions GitHub
-  verrouillées par empreinte, `clasp` 3.4.1, l'outil officiel de Google).
-- **Quel compte Google ?** Celui qui publie **aujourd'hui** le script : dans
-  l'éditeur Apps Script, *Déployer → Gérer les déploiements*, ligne
-  **« Exécuter en tant que »**. Le script en ligne fonctionne au nom du compte
-  qui le publie (c'est lui qui envoie les emails et écrit dans le tableur et le
-  dossier Drive). Utiliser un autre compte changerait l'expéditeur des emails
-  et exigerait de lui donner accès au tableur et au dossier.
-- L'autorisation donnée à `clasp` permet de gérer **les scripts Apps Script**
-  de ce compte (pas de lire vos emails). Elle se **révoque en un clic** :
+### Ce que la clé donne (sans enjoliver)
+
+La mise en place crée une **clé d'accès Google** (fichier `.clasprc.json`)
+rangée dans GitHub. Avec la procédure ci-dessous, elle est limitée à **4
+droits** : lire et modifier le code des projets Apps Script du compte, gérer
+leurs déploiements, et lire l'adresse email du compte. Elle ne donne **pas**
+d'accès direct à Gmail, Drive ou aux tableurs.
+
+**Mais** : quelqu'un qui aurait cette clé pourrait modifier puis republier le
+script, et le script en ligne fonctionne **au nom du compte Google** avec tous
+ses droits (tableur, dossier Drive, envoi d'emails). En pratique, la clé vaut
+donc presque un mot de passe de ce compte pour tout ce que fait le script — et
+pour les autres projets Apps Script du compte. Elle est protégée en conséquence.
+
+### Les protections en place
+
+- **Droits réduits au minimum** : la connexion (étape 2) demande les 4 droits
+  ci-dessus seulement, au lieu de la quinzaine (Drive, journaux…) que demande
+  `clasp` par défaut.
+- **Coffre-fort GitHub** : la clé est un secret chiffré, réservé à
+  l'environnement `production`, **utilisable uniquement par la branche
+  `main`**. Elle n'apparaît jamais dans les journaux (masquée par GitHub) et
+  n'est jamais transmise à une proposition de modification venant de
+  l'extérieur (*fork*). Seules les personnes ayant le droit d'écrire dans le
+  dépôt peuvent déclencher une publication.
+- **Outils figés** : les actions GitHub sont verrouillées par empreinte, et
+  `clasp` 3.4.1 (l'outil officiel de Google) **avec ses ~300 dépendances** est
+  verrouillé par `tools/clasp/package-lock.json` (empreinte vérifiée à chaque
+  installation, aucun script d'installation exécuté). Une version piégée
+  publiée plus tard ne peut donc pas s'inviter. Cela ne garantit pas que la
+  version figée est parfaite : c'est la dernière publiée par Google (vérifiée en décembre 2026).
+- **Garde-fous testés** : des tests vérifient à chaque envoi que ces
+  protections sont toujours là (empreintes, droits réduits, clé non exposée
+  aux commandes).
+- **Facultatif, recommandé** : dans *Settings → Environments → production*,
+  cocher **Required reviewers** et s'ajouter : chaque publication attendra
+  alors votre clic « Approve » dans GitHub.
+- **Révocation en un clic** :
   [myaccount.google.com/permissions](https://myaccount.google.com/permissions)
-  → *clasp* → *Supprimer l'accès*.
-- Coût : **gratuit** (dépôt public : GitHub Actions illimité ; API Apps Script
-  gratuite).
+  → *clasp* → *Supprimer l'accès*. À faire immédiatement en cas de doute.
+
+### Quel compte Google ?
+
+**Celui qui publie aujourd'hui le script** : dans l'éditeur Apps Script,
+*Déployer → Gérer les déploiements*, ligne **« Exécuter en tant que »**. C'est
+aussi l'expéditeur des emails d'invitation et de mot de passe.
+
+Pourquoi pas un compte Google dédié à la publication ? Parce que le script en
+ligne fonctionne **au nom du compte qui le publie**. Publier depuis un autre
+compte changerait l'expéditeur des emails, obligerait à donner à ce compte
+l'accès au tableur et au dossier Drive, et ce compte aurait finalement les
+mêmes pouvoirs : aucun gain de sécurité, plus de complexité.
+
+### Coût
+
+**Gratuit** : le dépôt est public, les minutes GitHub Actions sont donc
+illimitées (≈ 3 min par envoi) ; l'API Apps Script est gratuite.
 
 > ⚠️ Après la mise en place, **GitHub devient la seule source du script** :
 > une modification faite directement dans l'éditeur Apps Script serait écrasée
@@ -63,20 +105,35 @@ et le compte Google qui publie le script (voir « Quel compte » ci-dessus).
 Ouvrir [script.google.com/home/usersettings](https://script.google.com/home/usersettings)
 avec ce compte → **API Google Apps Script : Activé**.
 
-### 2. Obtenir l'autorisation Google (fichier `.clasprc.json`)
+### 2. Obtenir la clé Google à droits réduits (fichier `.clasprc.json`)
 
-Dans un terminal de l'ordinateur :
+Télécharger le dépôt : page GitHub du dépôt → **Code → Download ZIP**, puis
+décompresser. Dans un terminal, depuis le dossier décompressé :
 
 ```bash
-npx @google/clasp@3.4.1 login
+cd tools/clasp
 ```
 
-Le navigateur s'ouvre : choisir **le bon compte**, accepter. Un fichier
-`.clasprc.json` est créé dans le dossier personnel (Mac/Linux :
+```bash
+npm ci --ignore-scripts
+```
+
+```bash
+npm run connexion
+```
+
+Le navigateur s'ouvre : choisir **le bon compte**. Google affiche la liste des
+droits demandés : ils doivent concerner **uniquement les projets et
+déploiements Apps Script** et l'adresse email du compte. Si Drive, Gmail ou
+les tableurs apparaissent, **refuser** : la commande n'a pas été lancée depuis
+`tools/clasp`.
+
+Un fichier `.clasprc.json` est créé dans le dossier personnel (Mac/Linux :
 `~/.clasprc.json` ; Windows : `C:\Users\<vous>\.clasprc.json`).
 
-> 🔒 Ce fichier est une clé : ne l'envoyez à personne, ne le mettez jamais
-> dans le dépôt. Il ne sert qu'à l'étape 4, puis on le supprime.
+> 🔒 Ce fichier est la clé décrite plus haut : ne l'envoyez à personne (ni par
+> email, ni dans une discussion), ne le mettez jamais dans le dépôt. Il ne sert
+> qu'à l'étape 4, puis on le supprime.
 
 ### 3. Relever les deux identifiants
 
@@ -125,3 +182,7 @@ C'est terminé : la prochaine modification de `main` qui touche
   planifiées d'un dépôt sans activité depuis 60 jours : il suffit alors de
   cliquer sur *Enable workflow*.
 - **Tests en local** : `npm ci` puis `npm test`.
+- **Limite de 200 versions** : Google limite un projet Apps Script à 200
+  versions. Si la publication échoue avec ce message, supprimer d'anciennes
+  versions dans l'éditeur Apps Script (*Historique du projet*), puis relancer
+  la CI.

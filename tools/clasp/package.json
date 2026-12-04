@@ -1,0 +1,12 @@
+{
+  "name": "compteur-lisier-clasp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Outil officiel Google (clasp) figé, avec toutes ses dépendances verrouillées (package-lock.json)",
+  "scripts": {
+    "connexion": "cd connexion && clasp login --use-project-scopes"
+  },
+  "dependencies": {
+    "@google/clasp": "3.4.1"
+  }
+}

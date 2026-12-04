@@ -78,3 +78,69 @@ describe("Script Google", () => {
     assert.equal(new Set(H).size, H.length);
   });
 });
+
+describe("Chaîne de publication (sécurité)", () => {
+  const workflows = fs.readdirSync(path.join(ROOT, ".github/workflows")).map((f) => ".github/workflows/" + f);
+
+  test("actions GitHub verrouillées par empreinte (pas par étiquette modifiable)", () => {
+    for (const f of workflows) {
+      for (const m of read(f).matchAll(/^\s*-?\s*uses:\s*(\S+)/gm)) {
+        assert.match(m[1], /@[0-9a-f]{40}$/, `${f} : ${m[1]}`);
+      }
+    }
+  });
+
+  test("aucune expression ${{ }} dans les commandes shell (injection) : passer par env", () => {
+    for (const f of workflows) {
+      const lines = read(f).split("\n");
+      let runIndent = -1;
+      lines.forEach((line, i) => {
+        const indent = line.search(/\S/);
+        if (runIndent >= 0 && line.trim() && indent <= runIndent) runIndent = -1;
+        const m = line.match(/^(\s*)(?:-\s*)?run:\s*(.*)$/);
+        if (m) {
+          if (/^[|>]/.test(m[2])) runIndent = m[1].length;
+          else assert.ok(!m[2].includes("${{"), `${f}:${i + 1}`);
+          return;
+        }
+        if (runIndent >= 0) assert.ok(!line.includes("${{"), `${f}:${i + 1} : ${line.trim()}`);
+      });
+    }
+  });
+
+  test("droits minimaux : contents: read par défaut", () => {
+    for (const f of workflows) assert.match(read(f), /^permissions:\n\s+contents: read\s*$/m, f);
+  });
+
+  test("clasp et toutes ses dépendances figés avec empreinte d'intégrité", () => {
+    const pkg = JSON.parse(read("tools/clasp/package.json"));
+    assert.match(pkg.dependencies["@google/clasp"], /^\d+\.\d+\.\d+$/, "version exacte");
+    const lock = JSON.parse(read("tools/clasp/package-lock.json"));
+    const pkgs = Object.entries(lock.packages).filter(([k]) => k);
+    assert.ok(pkgs.length > 50);
+    for (const [name, p] of pkgs) {
+      assert.match(p.integrity || "", /^sha512-/, name);
+      assert.match(p.resolved || "", /^https:\/\/registry\.npmjs\.org\//, name);
+    }
+    assert.equal(lock.packages["node_modules/@google/clasp"].version, pkg.dependencies["@google/clasp"]);
+  });
+
+  test("autorisation clasp limitée à 4 droits (scripts et déploiements, pas Drive/Gmail)", () => {
+    const scopes = JSON.parse(read("tools/clasp/connexion/appsscript.json")).oauthScopes;
+    assert.deepEqual([...scopes].sort(), [
+      "https://www.googleapis.com/auth/script.deployments",
+      "https://www.googleapis.com/auth/script.projects",
+      "https://www.googleapis.com/auth/script.webapp.deploy",
+      "https://www.googleapis.com/auth/userinfo.email",
+    ]);
+    assert.match(JSON.parse(read("tools/clasp/package.json")).scripts.connexion, /--use-project-scopes/);
+  });
+
+  test("la CI publie avec le clasp figé, jamais une version téléchargée à la volée", () => {
+    const ci = read(".github/workflows/ci.yml");
+    assert.match(ci, /npm ci --ignore-scripts[^\n]*--prefix tools\/clasp/);
+    assert.match(ci, /CLASP="\$GITHUB_WORKSPACE\/tools\/clasp\/node_modules\/\.bin\/clasp"/);
+    assert.doesNotMatch(ci, /npm install --global|npx @google\/clasp/);
+    assert.match(ci, /MAIN_TIP/, "garde contre la republication d'un ancien commit");
+  });
+});

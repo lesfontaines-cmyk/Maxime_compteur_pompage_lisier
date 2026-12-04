@@ -60,30 +60,42 @@ function newState(overrides = {}) {
   return { dir, statePath, read: () => JSON.parse(fs.readFileSync(statePath, "utf8")) };
 }
 
-function run(st, env = {}, mode = "normal") {
+// Environnement du script : celui du test, SANS les variables de GitHub
+// Actions (sinon, en CI, le script écrirait dans le vrai résumé du job ou
+// lirait MAIN_TIP & co.), avec un résumé dans un fichier temporaire.
+function scriptEnv(st, env = {}) {
+  const base = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (!/^(GITHUB_|RUNNER_|MAIN_TIP$|FAKE_CLASP_|DRY_RUN$|FORCE_DEPLOY$|EXEC_URL$|ALLOW_URL_MISMATCH$)/.test(k)) base[k] = v;
+  }
+  return Object.assign(base, {
+    CLASPRC_JSON: JSON.stringify({ tokens: { default: { type: "authorized_user", refresh_token: "x" } } }),
+    SCRIPT_ID: "SCRIPT123",
+    DEPLOYMENT_ID: DEP,
+    BUILD_ID: "abc123def456",
+    EXEC_URL: `http://127.0.0.1:${port}/macros/s/${DEP}/exec`,
+    CLASP: FAKE_CLASP,
+    FAKE_CLASP_STATE: st.statePath,
+    VERIFY_ATTEMPTS: "3",
+    VERIFY_DELAY: "0.1",
+    GITHUB_STEP_SUMMARY: path.join(st.dir, "summary.md"),
+  }, env);
+}
+
+function run(st, env = {}, mode = "normal", script = SCRIPT) {
   current = { statePath: st.statePath, mode };
-  const summary = path.join(st.dir, "summary.md");
+  const e = scriptEnv(st, env);
+  const summary = e.GITHUB_STEP_SUMMARY;
+  if (summary) fs.rmSync(summary, { force: true });
   return new Promise((resolve) => {
-    const p = spawn("bash", [SCRIPT], {
-      env: Object.assign({}, process.env, {
-        CLASPRC_JSON: JSON.stringify({ tokens: { default: { type: "authorized_user", refresh_token: "x" } } }),
-        SCRIPT_ID: "SCRIPT123",
-        DEPLOYMENT_ID: DEP,
-        BUILD_ID: "abc123def456",
-        EXEC_URL: `http://127.0.0.1:${port}/macros/s/${DEP}/exec`,
-        CLASP: FAKE_CLASP,
-        FAKE_CLASP_STATE: st.statePath,
-        VERIFY_ATTEMPTS: "3",
-        VERIFY_DELAY: "0.1",
-        GITHUB_STEP_SUMMARY: summary,
-      }, env),
-    });
+    const p = spawn("bash", [script], { env: e });
     let out = "";
     p.stdout.on("data", (c) => (out += c));
     p.stderr.on("data", (c) => (out += c));
-    p.on("close", (code) => resolve({ code, out, summary: fs.existsSync(summary) ? fs.readFileSync(summary, "utf8") : "" }));
+    p.on("close", (code) => resolve({ code, out, summary: summary && fs.existsSync(summary) ? fs.readFileSync(summary, "utf8") : "" }));
   });
 }
+const depVersion = (st) => st.read().deployments.find((d) => d.deploymentId === DEP).versionNumber;
 
 describe("Publication du script Google", () => {
   test("publication normale : nouvelle version, BUILD injecté, manifeste et autres fichiers conservés, vérifiée en ligne", async () => {
@@ -154,21 +166,11 @@ describe("Publication du script Google", () => {
     fs.copyFileSync(path.join(ROOT, "scripts", "smoke-apps-script.sh"), path.join(repo, "scripts", "smoke-apps-script.sh"));
     fs.copyFileSync(path.join(ROOT, "app.js"), path.join(repo, "app.js"));
     fs.writeFileSync(path.join(repo, "google-apps-script", "Code.gs"), broken);
-    current = { statePath: st.statePath, mode: "normal" };
-    const r = await new Promise((resolve) => {
-      const p = spawn("bash", [path.join(repo, "scripts", "deploy-apps-script.sh")], {
-        env: Object.assign({}, process.env, {
-          CLASPRC_JSON: "{}", SCRIPT_ID: "SCRIPT123", DEPLOYMENT_ID: DEP, BUILD_ID: "casse1",
-          EXEC_URL: `http://127.0.0.1:${port}/macros/s/${DEP}/exec`, CLASP: FAKE_CLASP, FAKE_CLASP_STATE: st.statePath,
-          VERIFY_ATTEMPTS: "3", VERIFY_DELAY: "0.1",
-        }),
-      });
-      let out = ""; p.stdout.on("data", (c) => (out += c)); p.stderr.on("data", (c) => (out += c));
-      p.on("close", (code) => resolve({ code, out }));
-    });
+    const r = await run(st, { BUILD_ID: "casse1" }, "normal", path.join(repo, "scripts", "deploy-apps-script.sh"));
     assert.notEqual(r.code, 0);
     assert.match(r.out, /fumée/);
-    assert.equal(st.read().deployments.find((d) => d.deploymentId === DEP).versionNumber, 5);
+    assert.equal(depVersion(st), 5);
+    assert.match(r.summary, /Retour arrière effectué/);
   });
 
   test("échec de mise à jour du déploiement : code HEAD restauré, rien publié", async () => {
@@ -205,6 +207,63 @@ describe("Publication du script Google", () => {
       const s = st.read();
       assert.ok(!s.calls.some((c) => c.startsWith("push") || c.startsWith("update-deployment")), "aucune modification : " + JSON.stringify(env));
     }
+  });
+
+  test("ancien commit relancé (main a avancé) : rien publié", async () => {
+    const st = newState();
+    const r = await run(st, { MAIN_TIP: "commitplusrecent" });
+    assert.equal(r.code, 0, r.out);
+    assert.equal(depVersion(st), 5);
+    assert.deepEqual(st.read().calls, [], "aucun appel à Google");
+    assert.match(r.summary, /Commit dépassé/);
+  });
+
+  test("commit toujours le dernier de main : publication normale", async () => {
+    const st = newState();
+    const r = await run(st, { MAIN_TIP: "abc123def456" });
+    assert.equal(r.code, 0, r.out);
+    assert.equal(depVersion(st), 6);
+  });
+
+  // clasp 3.4.1 peut terminer avec le code 0 alors que Google a refusé :
+  // le script doit le détecter en relisant l'état chez Google.
+  test("refus silencieux de l'envoi du code : détecté, rien publié", async () => {
+    const st = newState();
+    const r = await run(st, { FAKE_CLASP_SOFTFAIL: "push" });
+    assert.notEqual(r.code, 0);
+    assert.match(r.out, /non confirmé/);
+    assert.equal(depVersion(st), 5);
+    assert.ok(!st.read().calls.some((c) => c.startsWith("update-deployment")));
+    assert.doesNotMatch(r.summary, /✅ Script Google publié/);
+  });
+
+  test("refus silencieux de la nouvelle version (ex. limite de 200 versions) : détecté, retour arrière", async () => {
+    const st = newState();
+    const r = await run(st, { FAKE_CLASP_SOFTFAIL: "update-deployment#1" });
+    assert.notEqual(r.code, 0);
+    assert.match(r.out, /200 versions/);
+    assert.equal(depVersion(st), 5);
+    assert.equal(st.read().head.Code, OLD_CODE, "code de l'éditeur remis comme avant");
+    assert.match(r.summary, /Retour arrière effectué/);
+    assert.doesNotMatch(r.summary, /✅ Script Google publié/);
+  });
+
+  test("retour arrière refusé silencieusement : signalé comme ÉCHOUÉ (pas de faux succès)", async () => {
+    const st = newState({ staleVersion: 5 });
+    const r = await run(st, { FAKE_CLASP_SOFTFAIL: "update-deployment#2" }, "stale");
+    assert.notEqual(r.code, 0);
+    assert.equal(depVersion(st), 6, "le déploiement est resté sur la nouvelle version");
+    assert.match(r.out, /RETOUR ARRIÈRE ÉCHOUÉ/);
+    assert.match(r.summary, /Retour arrière échoué/);
+    assert.doesNotMatch(r.summary, /Retour arrière effectué/);
+  });
+
+  test("lecture des déploiements refusée silencieusement : arrêt avant toute modification", async () => {
+    const st = newState();
+    const r = await run(st, { FAKE_CLASP_SOFTFAIL: "list-deployments" });
+    assert.notEqual(r.code, 0);
+    assert.match(r.out, /Impossible de lire les déploiements/);
+    assert.ok(!st.read().calls.some((c) => c.startsWith("push") || c.startsWith("update-deployment")));
   });
 
   test("déploiement sur HEAD (sans version) : publication refusée", async () => {

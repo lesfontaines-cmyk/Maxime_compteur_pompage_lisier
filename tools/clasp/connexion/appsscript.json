@@ -1,0 +1,9 @@
+{
+  "timeZone": "Europe/Paris",
+  "oauthScopes": [
+    "https://www.googleapis.com/auth/script.projects",
+    "https://www.googleapis.com/auth/script.deployments",
+    "https://www.googleapis.com/auth/script.webapp.deploy",
+    "https://www.googleapis.com/auth/userinfo.email"
+  ]
+}

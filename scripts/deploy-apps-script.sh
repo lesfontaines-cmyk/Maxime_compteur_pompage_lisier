@@ -12,7 +12,13 @@
 #   CLASP          (facultatif)  commande clasp (défaut : clasp)
 #   FORCE_DEPLOY   (facultatif)  "true" = publier même si le code est identique
 #   DRY_RUN        (facultatif)  "true" = vérifier la configuration sans rien publier
+#   MAIN_TIP       (facultatif)  dernier commit de main : si BUILD_ID n'est plus le
+#                                dernier (relance d'une ancienne CI), rien n'est publié
 #   VERIFY_ATTEMPTS / VERIFY_DELAY (facultatif) attente de la nouvelle version en ligne
+#
+# Important : clasp 3.4.1 termine parfois avec le code 0 alors que Google a
+# refusé la demande (ex. HTTP 400). Son code de sortie ne suffit donc pas :
+# chaque action est revérifiée en relisant l'état du projet chez Google.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -31,6 +37,15 @@ done
 [[ "$SCRIPT_ID" =~ ^[A-Za-z0-9_-]+$ ]] || fail "SCRIPT_ID invalide."
 [[ "$DEPLOYMENT_ID" =~ ^[A-Za-z0-9_-]+$ ]] || fail "DEPLOYMENT_ID invalide."
 [[ "$BUILD_ID" =~ ^[A-Za-z0-9._-]+$ ]] || fail "BUILD_ID invalide."
+if [ -n "${MAIN_TIP:-}" ]; then
+  [[ "$MAIN_TIP" =~ ^[A-Za-z0-9._-]+$ ]] || fail "MAIN_TIP invalide."
+  if [ "$MAIN_TIP" != "$BUILD_ID" ]; then
+    log "Commit $BUILD_ID dépassé : main est maintenant sur $MAIN_TIP. Rien publié (la CI de $MAIN_TIP s'en charge)."
+    echo "::notice::Commit dépassé (main est sur $MAIN_TIP) : rien publié."
+    echo "⏭️ Commit dépassé (main est maintenant sur \`$MAIN_TIP\`) : rien publié, pour ne pas remettre en ligne un ancien code." >>"$SUMMARY"
+    exit 0
+  fi
+fi
 if [ -z "${EXEC_URL:-}" ]; then
   EXEC_URL="$(grep -oE 'https://script\.google\.com/macros/s/[A-Za-z0-9_-]+/exec' "$ROOT/app.js" | head -1 || true)"
 fi
@@ -63,17 +78,35 @@ json_of() { node -e '
 code_file() { for f in "$1/Code.js" "$1/Code.gs"; do [ -f "$f" ] && { echo "$f"; return 0; }; done; return 1; }
 # Code sans la ligne BUILD (pour comparer deux versions).
 normalized() { sed -E '/^var BUILD = "[^"]*";[[:space:]]*$/d' "$1" | tr -d '\r'; }
+# Version sur laquelle pointe le déploiement, relue chez Google.
+# Sortie : numéro de version, ou vide si le déploiement pointe sur HEAD.
+# Code 2 : déploiement introuvable ; autre code non nul : lecture impossible.
+deployed_version() {
+  local json
+  json="$(clasp_in "$WORK/live" list-deployments --json | json_of)" || return 1
+  node -e '
+    const d = JSON.parse(process.argv[1]).find(x => x.deploymentId === process.argv[2]);
+    if (!d) process.exit(2);
+    process.stdout.write(String(d.versionNumber || ""));' "$json" "$DEPLOYMENT_ID"
+}
+# Vrai si le code HEAD chez Google est le fichier $1 (ligne BUILD comprise ;
+# seuls les espaces en fin de ligne et les retours chariot sont ignorés).
+same_text() { sed -E 's/[[:space:]]+$//' "$1"; }
+head_code_is() {
+  rm -rf "$WORK/check"; project_dir "$WORK/check"
+  clasp_in "$WORK/check" pull >/dev/null 2>&1 || return 1
+  local f; f="$(code_file "$WORK/check")" || return 1
+  [ "$(same_text "$f")" = "$(same_text "$1")" ]
+}
 
 # ---------------------------------------------------------------- état actuel
 log "Lecture des déploiements…"
 project_dir "$WORK/live"
-DEPLOYMENTS="$(clasp_in "$WORK/live" list-deployments --json | json_of)" || fail "Impossible de lire les déploiements (autorisation Google ou SCRIPT_ID ?)."
-PREV="$(node -e '
-  const d = JSON.parse(process.argv[1]).find(x => x.deploymentId === process.argv[2]);
-  if (!d) process.exit(2);
-  process.stdout.write(String(d.versionNumber || ""));' "$DEPLOYMENTS" "$DEPLOYMENT_ID")" \
-  || fail "Déploiement $DEPLOYMENT_ID introuvable dans le projet $SCRIPT_ID."
+rc=0; PREV="$(deployed_version)" || rc=$?
+[ "$rc" != 2 ] || fail "Déploiement $DEPLOYMENT_ID introuvable dans le projet $SCRIPT_ID."
+[ "$rc" = 0 ] || fail "Impossible de lire les déploiements (autorisation Google ou SCRIPT_ID ?)."
 [ -n "$PREV" ] || fail "Le déploiement pointe sur HEAD (pas de version fixe) : retour arrière impossible, publication refusée."
+[[ "$PREV" =~ ^[0-9]+$ ]] || fail "Numéro de version publiée illisible : « $PREV »."
 log "Version actuellement publiée : $PREV"
 
 project_dir "$WORK/deployed"
@@ -100,28 +133,41 @@ grep -q '"webapp"' "$WORK/live/appsscript.json" || log "Attention : le manifeste
 sed -E "s/^var BUILD = \"[^\"]*\";/var BUILD = \"$BUILD_ID\";/" "$CODE_SRC" >"$LIVE_CODE"
 grep -q "^var BUILD = \"$BUILD_ID\";" "$LIVE_CODE" || fail "Injection de BUILD impossible (ligne « var BUILD = … » absente de Code.gs)."
 
+# Remet le déploiement sur la version $PREV (et le code de l'éditeur comme
+# cette version), puis le VÉRIFIE en relisant les déploiements.
 rollback() {
   echo "::warning::Retour arrière vers la version $PREV…"
-  local ok=1
-  clasp_in "$WORK/deployed" push --force >/dev/null || ok=0
-  clasp_in "$WORK/live" update-deployment "$DEPLOYMENT_ID" --versionNumber "$PREV" --description "Retour arrière (échec de $BUILD_ID)" >/dev/null || ok=0
-  if [ "$ok" = 1 ]; then
+  clasp_in "$WORK/deployed" push --force >/dev/null 2>&1 || true
+  clasp_in "$WORK/live" update-deployment "$DEPLOYMENT_ID" --versionNumber "$PREV" --description "Retour arrière (échec de $BUILD_ID)" >/dev/null 2>&1 || true
+  local now; now="$(deployed_version 2>/dev/null || true)"
+  if [ "$now" = "$PREV" ]; then
     echo "↩️ Retour arrière effectué : la version $PREV est de nouveau en ligne." >>"$SUMMARY"
+    if ! head_code_is "$DEPLOYED_CODE"; then
+      echo "::warning::Le code de l'éditeur Apps Script n'a pas pu être remis comme la version $PREV (sans effet sur la version en ligne)."
+    fi
   else
-    echo "::error::RETOUR ARRIÈRE ÉCHOUÉ — remettre la version $PREV à la main (Gérer les déploiements)."
-    echo "🚨 Retour arrière échoué : remettre la version $PREV à la main." >>"$SUMMARY"
+    echo "::error::RETOUR ARRIÈRE ÉCHOUÉ (le déploiement pointe sur « ${now:-illisible} ») — remettre la version $PREV à la main (Déployer → Gérer les déploiements)."
+    echo "🚨 Retour arrière échoué : remettre la version $PREV à la main (Déployer → Gérer les déploiements)." >>"$SUMMARY"
   fi
 }
 
 log "Envoi du code (HEAD)…"
 clasp_in "$WORK/live" push --force >/dev/null || fail "Envoi du code refusé par Google (rien n'a été publié)."
+head_code_is "$LIVE_CODE" || fail "Envoi du code non confirmé par Google (code relu différent) : rien n'a été publié."
 
 log "Publication d'une nouvelle version sur le déploiement existant…"
 if ! OUT="$(clasp_in "$WORK/live" update-deployment "$DEPLOYMENT_ID" --description "GitHub ${BUILD_ID:0:12}" --json)"; then
   rollback; fail "La mise à jour du déploiement a échoué."
 fi
-NEW="$(printf '%s' "$OUT" | json_of | node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0,"utf8")).versionNumber||""))')"
-log "Nouvelle version : ${NEW:-?}"
+NEW="$(printf '%s' "$OUT" | json_of 2>/dev/null | node -e '
+  try { const v = JSON.parse(require("fs").readFileSync(0, "utf8")).versionNumber;
+        if (Number.isInteger(v)) process.stdout.write(String(v)); } catch (e) {}' || true)"
+NOW="$(deployed_version 2>/dev/null || true)"
+if ! [[ "$NEW" =~ ^[0-9]+$ ]] || [ "$NOW" != "$NEW" ] || [ "$NEW" -le "$PREV" ]; then
+  rollback
+  fail "Google n'a pas confirmé la nouvelle version (réponse : « ${NEW:-vide} », déploiement sur « ${NOW:-illisible} »). Cause fréquente : limite de 200 versions par projet atteinte → supprimer d'anciennes versions dans l'éditeur Apps Script (Historique du projet)."
+fi
+log "Nouvelle version : $NEW"
 
 # ---------------------------------------------------------------- vérification en ligne
 field() { node -e 'try{const o=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(String(o[process.argv[1]]))}catch(e){process.stdout.write("<invalide>")}' "$1"; }

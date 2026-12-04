@@ -107,7 +107,7 @@ L'icône 💧 apparaît alors comme une vraie application.
 
 ## ✅ Tests, CI et publication
 
-- **À chaque envoi sur GitHub**, la CI (GitHub Actions) lance 58 tests : script
+- **À chaque envoi sur GitHub**, la CI (GitHub Actions) lance 70 tests : script
   Google exécuté dans un faux environnement Google, application testée dans un
   vrai navigateur (Chromium), script de publication (retours arrière compris),
   contrôles de cohérence (dont l'oubli d'incrémenter `CACHE_VERSION`).
