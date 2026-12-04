@@ -58,6 +58,7 @@ var SESSION_TTL_DAYS = 30;   // durée de vie d'une session
 var SIGNUP_TTL_HOURS = 72;   // durée de validité d'un lien d'inscription
 var RESET_TTL_HOURS = 24;    // durée de validité d'un lien « mot de passe oublié »
 var RESET_COOLDOWN_MIN = 5;  // délai mini entre deux demandes « mot de passe oublié »
+var RESET_PREFIX = "R:";     // marque les jetons « mot de passe oublié » (voir handleForgot_)
 var HASH_ITER = 5000;        // itérations de hachage du mot de passe
 var MIN_PASSWORD = 8;        // longueur minimale du mot de passe
 
@@ -183,20 +184,39 @@ function handleForgot_(ss, data) {
   var last = Number(getField_(u.values, "ResetLe") || 0);
   if (last && nowMs_() - last < RESET_COOLDOWN_MIN * 60 * 1000) return json({ ok: true });
 
+  // Le jeton est stocké préfixé « R: » : il ne sert QU'À changer le mot de
+  // passe (l'inscription, qui réécrit l'identité, ne le reconnaît pas).
+  var prev = { h: getField_(u.values, "JetonHash"), e: getField_(u.values, "JetonExp"),
+               r: getField_(u.values, "ResetLe"), m: getField_(u.values, "MajLe") };
   var raw = randToken_();
-  setField_(u.values, "JetonHash", sha256Hex_(raw));
+  setField_(u.values, "JetonHash", RESET_PREFIX + sha256Hex_(raw));
   setField_(u.values, "JetonExp", nowMs_() + RESET_TTL_HOURS * 3600 * 1000);
   setField_(u.values, "ResetLe", new Date());
   setField_(u.values, "MajLe", new Date());
   writeRow_(sheet, u.row, u.values);
-  sendResetEmail_(email, APP_URL + "?reset=" + raw, RESET_TTL_HOURS, true);
+  try {
+    sendResetEmail_(email, APP_URL + "?reset=" + raw, RESET_TTL_HOURS, true);
+  } catch (err) {
+    // Email non parti (quota, panne) : on remet l'état d'avant pour que le
+    // lien précédent reste valable et qu'un nouvel essai ne soit pas bloqué.
+    setField_(u.values, "JetonHash", prev.h);
+    setField_(u.values, "JetonExp", prev.e);
+    setField_(u.values, "ResetLe", prev.r);
+    setField_(u.values, "MajLe", prev.m);
+    writeRow_(sheet, u.row, u.values);
+    return json({ ok: false, error: "mail" });
+  }
   return json({ ok: true });
 }
 
-/** Retrouve le compte ACTIF détenteur d'un lien de réinitialisation valide. */
+/**
+ * Retrouve le compte ACTIF détenteur d'un lien de réinitialisation valide :
+ * jeton « mot de passe oublié » (préfixé R:) ou lien envoyé par l'admin.
+ */
 function userByResetToken_(sheet, token) {
   if (!token) return { error: "bad-token" };
-  var u = userRowByJeton_(sheet, sha256Hex_(token));
+  var h = sha256Hex_(token);
+  var u = userRowByJeton_(sheet, RESET_PREFIX + h) || userRowByJeton_(sheet, h);
   if (!u || getField_(u.values, "Statut") !== "actif") return { error: "bad-token" };
   var exp = Number(getField_(u.values, "JetonExp") || 0);
   if (!exp || exp < nowMs_()) return { error: "expired-token" };
@@ -331,7 +351,10 @@ function inviteUser(email) {
 
 /**
  * Ré-émet un lien pour redéfinir le mot de passe d'un utilisateur existant.
- * Compte ACTIF : lien « nouveau mot de passe » seul (identité conservée).
+ * Compte ACTIF : lien « nouveau mot de passe » seul (identité conservée). Le
+ * lien porte aussi « signup= » : une ancienne version de l'app (ou du script
+ * publié) retombe alors sur le formulaire d'inscription complet, qui marche
+ * partout — le lien fonctionne quel que soit l'ordre des mises à jour.
  * Compte invité / désactivé : lien d'inscription complet (comme avant ; pour
  * un compte désactivé, cela le réactive à la finalisation).
  */
@@ -347,7 +370,7 @@ function resetUserPassword(email) {
   setField_(u.values, "JetonExp", nowMs_() + SIGNUP_TTL_HOURS * 3600 * 1000);
   setField_(u.values, "MajLe", new Date());
   writeRow_(sheet, u.row, u.values);
-  var link = APP_URL + (actif ? "?reset=" : "?signup=") + raw;
+  var link = APP_URL + (actif ? "?reset=" + raw + "&signup=" : "?signup=") + raw;
   if (actif) sendResetEmail_(email, link, SIGNUP_TTL_HOURS, false);
   else sendSignupEmail_(email, link, true);
   Logger.log("Lien de réinitialisation envoyé à " + email + "\n" + link);

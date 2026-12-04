@@ -172,6 +172,13 @@ Si le fichier `Code.gs` change :
    **Version : Nouvelle version** → **Déployer**.
 3. L'URL `/exec` **reste la même** : rien à modifier dans l'application.
 
+> ⚠️ **L'étape 2 est indispensable.** « Enregistrer » ne met à jour que le
+> **menu du tableur**. L'application des téléphones, elle, appelle la **version
+> publiée** : tant que l'étape 2 n'est pas faite, elle continue d'utiliser
+> l'ancien code. Ne **jamais** utiliser « Nouveau déploiement » : cela crée une
+> autre adresse que l'application n'appelle pas. Dans « Gérer les
+> déploiements », modifier celui qui existe déjà.
+
 ## Questions fréquentes
 
 - **Faut-il un abonnement ?** Non, Apps Script et Google Sheets sont gratuits

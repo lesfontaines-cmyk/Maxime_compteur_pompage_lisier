@@ -670,6 +670,7 @@
   // -------------------- Authentification (écran) --------------------
   var _signupToken = "";
   var _resetToken = "";
+  var _forgotSentTo = "";
 
   function showAuth(mode, opts) {
     opts = opts || {};
@@ -793,11 +794,13 @@
   function openForgot() {
     var email = (el.loginEmail.value || "").trim().toLowerCase();
     el.forgotBtn.disabled = false;
+    _forgotSentTo = "";
     showAuth("forgot", { email: email });
     try { el.forgotEmail.focus(); } catch (_) {}
   }
   function backToLogin() {
     stripUrlParam("reset");
+    stripUrlParam("signup");
     _resetToken = "";
     showAuth("login", {});
   }
@@ -815,7 +818,8 @@
         showAuth("forgot", { ok: "Si « " + email + " » correspond à un compte actif, un email vient de vous être envoyé " +
           "avec un lien valable 24 heures. Pensez à regarder dans les courriers indésirables (spams). " +
           "Rien reçu d'ici quelques minutes\u00a0? Contactez l'administrateur." });
-        // Le bouton reste désactivé : évite les envois en rafale.
+        // Bouton désactivé tant que l'email ne change pas (évite les rafales).
+        _forgotSentTo = email;
       } else {
         el.forgotBtn.disabled = false;
         showAuth("forgot", { error: (j && j.error === "invalid") ? "Cet email n'est pas valide."
@@ -840,6 +844,7 @@
       if (j && j.ok && j.token) {
         setAuth(j.token, j.profile);
         stripUrlParam("reset");
+        stripUrlParam("signup");
         _resetToken = "";
         el.resetPassword.value = el.resetPassword2.value = "";
         showApp();
@@ -880,6 +885,14 @@
         if (j && j.ok) { showAuth("reset", { email: j.email }); return; }
         stripUrlParam("reset");
         _resetToken = "";
+        if (j && j.error === "unknown-action") {
+          // Script Google pas encore à jour : un lien envoyé par l'admin porte
+          // aussi « signup= » et passe alors par le formulaire d'inscription.
+          if (getUrlParam("signup")) { resolveAuth(); return; }
+          showAuth("login", { error: "Ce service n'est pas encore disponible. Contactez l'administrateur." });
+          return;
+        }
+        stripUrlParam("signup");
         showAuth("login", { error: (j && j.error === "expired-token")
           ? "Ce lien a expiré. Utilisez « Mot de passe oublié ? » pour en recevoir un nouveau."
           : "Ce lien n'est plus valable (déjà utilisé ou remplacé par un plus récent). Utilisez « Mot de passe oublié ? »." });
@@ -1008,6 +1021,14 @@
     el.signupForm.addEventListener("submit", doSignup);
     el.forgotLink.addEventListener("click", openForgot);
     el.forgotForm.addEventListener("submit", doForgot);
+    el.forgotEmail.addEventListener("input", function () {
+      // Email corrigé après un envoi (faute de frappe) : on peut redemander.
+      if (_forgotSentTo && (el.forgotEmail.value || "").trim().toLowerCase() !== _forgotSentTo) {
+        _forgotSentTo = "";
+        el.forgotBtn.disabled = false;
+        el.forgotOk.hidden = true;
+      }
+    });
     $("#forgotBack").addEventListener("click", backToLogin);
     el.resetForm.addEventListener("submit", doReset);
     $("#resetBack").addEventListener("click", backToLogin);
